@@ -60,15 +60,23 @@ export function RoomDrawer({ room, furniture, onClosed, onOpenFurniture, onAddFu
   const closing = useRef(false);
   // List scrolled to the top: a downward drag then moves the drawer instead of the list
   const listAtTop = useRef(true);
+  // Where the sheet starts on screen and how tall its handle + header are (start of a drag)
+  const sheetTop = useRef(0);
+  const headerHeight = useRef(0);
 
   const isOpen = room !== null;
+  // Shown as soon as a room is given (adjusted during render, no effect); hidden once slid out
+  const [wasOpen, setWasOpen] = useState(isOpen);
+  if (isOpen !== wasOpen) {
+    setWasOpen(isOpen);
+    if (isOpen) setVisible(true);
+  }
   useEffect(() => {
     if (!isOpen) return;
     closing.current = false;
     // A new list starts at the top (the last one may have been closed scrolled down)
     listAtTop.current = true;
     drag.set(0);
-    setVisible(true);
     progress.set(withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
   }, [isOpen, drag, progress]);
 
@@ -104,7 +112,9 @@ export function RoomDrawer({ room, furniture, onClosed, onOpenFurniture, onAddFu
 
   // Drag the drawer down to close it, from anywhere on it (list: once scrolled to the top).
   // Capture phase: taken from the rows / the list as soon as the finger clearly moves down;
-  // a simple tap still reaches the rows.
+  // a simple tap still reaches the rows. The handlers read the refs on touch only, never
+  // during render: PanResponder.create() just stores them (false positive of the rule).
+  // eslint-disable-next-line react-hooks/refs
   const [pan] = useState(() => {
     const draggingDown = (g: PanResponderGestureState) =>
       g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.5 && listAtTop.current;
@@ -122,10 +132,6 @@ export function RoomDrawer({ room, furniture, onClosed, onOpenFurniture, onAddFu
       onPanResponderTerminate: () => drag.set(withTiming(0, { duration: 180 })),
     });
   });
-  // Where the sheet starts on screen and how tall its handle + header are (start of a drag)
-  const sheetTop = useRef(0);
-  const headerHeight = useRef(0);
-
   const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.get() }));
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: (1 - progress.get()) * sheetHeight.get() + drag.get() }],

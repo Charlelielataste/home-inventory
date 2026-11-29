@@ -53,9 +53,10 @@ export function parseCount(text: string): number | null {
   return n !== null && n >= 0 && Number.isInteger(n) ? n : null;
 }
 
-/** A measure in the most readable unit: 1500 g → "1,5 kg", 0,5 kg → "500 g", 250 cm → "2,5 m". */
+/** A measure in the most readable unit: 1500 g → "1,5 kg", 0,5 kg → "500 g", 250 cm → "2,5 m". Zero keeps its unit (« 0 L »). */
 export function formatMeasure(value: number, unit: MeasureUnit): string {
-  const { base, factor } = unitDef(unit);
+  const { base, factor, symbol } = unitDef(unit);
+  if (value === 0) return `0 ${symbol}`;
   const inBase = value * factor;
   const big = MEASURE_UNITS.find((u) => u.base === base && u.factor > 1)!;
   const small = MEASURE_UNITS.find((u) => u.base === base && u.factor === 1)!;

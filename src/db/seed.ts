@@ -2,11 +2,14 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { addToToday } from '@/lib/dates';
 
-import { addStock, createFurniture, createItem, createRoom, type ItemInput } from './queries';
+import { addStock, createFurniture, createItem, createRoom, type ItemInput, type Restock } from './queries';
 
 /**
  * Demo data, development builds only (Réglages, `__DEV__`): fills the Péremption and
- * Courses tabs (expired, expiring soon, long frozen, low stock, out of stock).
+ * Courses tabs (expired, expiring soon, long frozen, low stock, out of stock), and every case
+ * of one card per expiry date: a product with several cards (one expired, one fine), cards
+ * without a date next to dated ones (« Dates manquantes »), low stock counted on all the cards
+ * of a product, an item added straight to the shopping list.
  * Added next to the current data, nothing is deleted.
  */
 
@@ -91,7 +94,6 @@ export async function seedDemoData(db: SQLiteDatabase) {
       subcategory: 'Crèmerie',
       expires_at: inDays(3),
     }),
-    item(fridge, { name: 'Œufs', quantity: 6, subcategory: 'Crèmerie', min_quantity: 6, expires_at: inDays(6) }),
     // Fine for now
     item(cupboard, {
       name: 'Pâtes',
@@ -169,10 +171,83 @@ export async function seedDemoData(db: SQLiteDatabase) {
   ];
   for (const i of items) await createItem(db, i);
 
-  // Partly dated (home banner « dates manquantes »): 2 yogurts with a date, 1 bought without one
-  const yogurts = await createItem(
-    db,
+  // One product, several cards (one per expiry date), created like the app does: a new card,
+  // then more bought with other dates (`addStock`, as Courses and the quick scan)
+  const product = async (first: ItemInput, more: Restock[]) => {
+    await addStock(db, await createItem(db, first), more);
+  };
+
+  // Two dates side by side, both fine
+  await product(
     item(fridge, { name: 'Yaourts aux fruits', quantity: 2, subcategory: 'Crèmerie', expires_at: inDays(10) }),
+    [{ quantity: 1, expires_at: inDays(20) }],
   );
-  await addStock(db, yogurts, 1, null);
+  // One card expired, one expiring soon, one fine: in Péremption apart, together in the furniture
+  await product(
+    item(fridge, {
+      name: 'Saucisses',
+      quantity: 1,
+      size: 400,
+      size_unit: 'g',
+      subcategory: 'Viande',
+      expires_at: inDays(-1),
+    }),
+    [
+      { quantity: 2, expires_at: inDays(2) },
+      { quantity: 1, expires_at: inDays(30) },
+    ],
+  );
+  // Low stock on the whole product: 3 + 2 eggs for a minimum of 6 → one line in Courses (5 in
+  // stock); « Ajouter » asks the dates (something that expires)
+  await product(
+    item(fridge, { name: 'Œufs', quantity: 3, subcategory: 'Crèmerie', min_quantity: 6, expires_at: inDays(6) }),
+    [{ quantity: 2, expires_at: inDays(15) }],
+  );
+  // Dates manquantes: a dated card next to one without a date (home banner → /undated)
+  await product(
+    item(fridge, {
+      name: 'Beurre',
+      quantity: 1,
+      size: 250,
+      size_unit: 'g',
+      amount: 100,
+      subcategory: 'Crèmerie',
+      expires_at: inDays(12),
+    }),
+    [{ quantity: 2, expires_at: null }],
+  );
+  await product(
+    item(cabinet, {
+      name: 'Paracétamol',
+      quantity: 1,
+      category: 'Pharmacie',
+      expires_at: inDays(400),
+    }),
+    [{ quantity: 1, expires_at: null }],
+  );
+  // Not « Dates manquantes »: frozen cards (the date no longer counts), one without a date
+  await createItem(
+    db,
+    item(freezer, { name: 'Pain de mie', quantity: 1, subcategory: 'Boulangerie', frozen_at: inDays(-20) }),
+  );
+  await createItem(
+    db,
+    item(freezer, {
+      name: 'Pain de mie',
+      quantity: 1,
+      subcategory: 'Boulangerie',
+      frozen_at: inDays(-5),
+      expires_at: inDays(60),
+    }),
+  );
+  // Added from Courses (+): 0 in stock, minimum 0, nothing that expires asked
+  await createItem(
+    db,
+    item(cabinet, {
+      name: 'Coton-tiges',
+      quantity: 0,
+      category: 'Hygiène',
+      min_quantity: 0,
+    }),
+  );
 }

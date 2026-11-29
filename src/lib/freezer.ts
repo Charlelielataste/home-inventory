@@ -3,19 +3,17 @@
  * Into a freezer = frozen; out of it = thawed, eat soon (THAWED_SHELF_DAYS).
  */
 import { addToToday, isoToFr, THAWED_SHELF_DAYS, todayIso } from './dates';
-import type { Lots } from './stock-form';
 
 export type FreezerFields = {
   frozenAt: string | null;
-  /** Single expiry date, as typed (JJ/MM/AAAA) */
+  /** Expiry date, as typed (JJ/MM/AAAA) */
   expiresText: string;
-  lots: Lots | null;
   /** Taken out of the freezer in this form: the expiry date it was given, null otherwise */
   thawedUntil: string | null;
 };
 
 /** The item as last saved (null: a new item). */
-export type SavedFreezer = { frozenAt: string | null; expiresText: string; lots: Lots | null } | null;
+export type SavedFreezer = { frozenAt: string | null; expiresText: string } | null;
 
 /**
  * The fields to change when the item moves from one furniture to another (null = nothing).
@@ -32,7 +30,7 @@ export function locationChange(
     // day, so its snoozed reminder is kept). Taken out in this form: its dates come back too.
     if (saved?.frozenAt) {
       return current.thawedUntil
-        ? { frozenAt: saved.frozenAt, expiresText: saved.expiresText, lots: saved.lots, thawedUntil: null }
+        ? { frozenAt: saved.frozenAt, expiresText: saved.expiresText, thawedUntil: null }
         : { frozenAt: saved.frozenAt, thawedUntil: null };
     }
     // Moved into a freezer: automatically marked as frozen
@@ -44,7 +42,7 @@ export function locationChange(
     if (!saved?.frozenAt) return { frozenAt: null };
     // Taken out of the freezer: thawed, eat soon
     const limit = addToToday({ days: THAWED_SHELF_DAYS });
-    return { frozenAt: null, expiresText: isoToFr(limit), lots: null, thawedUntil: limit };
+    return { frozenAt: null, expiresText: isoToFr(limit), thawedUntil: limit };
   }
 
   return null;

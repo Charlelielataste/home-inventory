@@ -86,8 +86,11 @@ export function IconButton({
   label: string;
   /** Glyph color (defaults to the variant's) */
   color?: string;
-  /** plain: no background · soft: small cream key (on cards) · light: small light key (on tinted backgrounds) · filled: lagoon key */
-  variant?: 'plain' | 'soft' | 'light' | 'filled';
+  /**
+   * plain: no background · soft: small cream key (on cards) · light: small light key (on tinted backgrounds) ·
+   * filled: lagoon key · outline: flat and bordered like a text field / chip, as tall as its row (next to a field)
+   */
+  variant?: 'plain' | 'soft' | 'light' | 'filled' | 'outline';
 }) {
   const filled = variant === 'filled';
   const holdRepeat = useHoldRepeat(onPress, feedback);
@@ -104,9 +107,14 @@ export function IconButton({
         (variant === 'soft' || variant === 'light') && styles.iconButtonSoft,
         variant === 'light' && styles.iconButtonLight,
         filled && styles.iconButtonFilled,
+        variant === 'outline' && styles.iconButtonOutline,
         !!boxSize && { width: boxSize, height: boxSize },
         pressed &&
-          (variant === 'plain' ? { opacity: 0.5 } : filled ? sunk(4, colors.primaryDark) : sunk(3, colors.edge)),
+          (variant === 'plain' || variant === 'outline'
+            ? { opacity: 0.5 }
+            : filled
+              ? sunk(4, colors.primaryDark)
+              : sunk(3, colors.edge)),
       ]}>
       {children ?? <Icon name={icon} size={size} color={color ?? (filled ? colors.onPrimary : colors.text)} />}
     </Pressable>
@@ -225,6 +233,15 @@ const styles = StyleSheet.create({
     ...depth(3, colors.edge),
   },
   iconButtonLight: { backgroundColor: colors.surface },
+  iconButtonOutline: {
+    width: 52,
+    height: undefined,
+    alignSelf: 'stretch',
+    borderRadius: radius.md,
+    borderWidth: 2,
+    borderColor: colors.edge,
+    backgroundColor: colors.surface,
+  },
   iconButtonFilled: {
     width: 48,
     height: 48,

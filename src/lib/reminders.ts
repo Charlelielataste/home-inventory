@@ -59,7 +59,7 @@ function planReminders(items: ReminderItem[], prefs: ReminderPrefs, now = new Da
     if (date <= now) return;
     const key = `${date.getTime()}|${JSON.stringify(kind)}`;
     const group = groups.get(key) ?? { date, kind, names: [] };
-    // Two batches of one product reminded the same day: named once
+    // Two cards of one product (two dates) reminded the same day: named once
     if (!group.names.includes(name)) group.names.push(name);
     groups.set(key, group);
   };

@@ -36,6 +36,14 @@ export function frToIso(text: string): string | null {
   return toIso(date);
 }
 
+/** An optional date field: null when empty, undefined when invalid (see `INVALID_DATE`). */
+export function parseOptionalDate(text: string): string | null | undefined {
+  return text.trim() ? (frToIso(text) ?? undefined) : null;
+}
+
+/** Error shown for an invalid date: [title, message] */
+export const INVALID_DATE = ['Date invalide', 'Format attendu : JJ/MM/AAAA.'] as const;
+
 export function addToToday(amount: { days?: number; months?: number; years?: number }): string {
   const now = new Date();
   // Months / years first, clamping the day (31/01 + 1 month = 28/02, not 03/03)

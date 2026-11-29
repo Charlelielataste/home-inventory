@@ -28,7 +28,6 @@ export function useBarcodeLookup({
   hasName,
   onProduct,
   onSamePack,
-  onOtherProduct,
 }: {
   initialBarcode?: string;
   /** A name is typed: the same code scanned again is one more pack of it */
@@ -37,8 +36,6 @@ export function useBarcodeLookup({
   onProduct: (product: ScannedProduct, quantity: number) => void;
   /** Same product scanned again: `pack` more items */
   onSamePack: (pack: number) => void;
-  /** Another product scanned: it replaces the current one */
-  onOtherProduct: () => void;
 }) {
   const db = useSQLiteContext();
   const [barcode, setBarcode] = useState<string | null>(initialBarcode ?? null);
@@ -90,7 +87,6 @@ export function useBarcodeLookup({
     }
 
     // Another product: it replaces the current one
-    onOtherProduct();
     setBarcode(code);
     setScan({ loading: true });
     await lookUp(code);

@@ -123,7 +123,8 @@ export function DeleteSelectedButton({
   onDone,
   noIcon,
 }: {
-  items: Pick<Item, 'id' | 'name'>[];
+  /** A shopping list row (`product_ids`) deletes every card of its product */
+  items: Pick<Item, 'id' | 'name' | 'product_ids'>[];
   onDone: () => void;
   /** Next to another action: text only, to fit */
   noIcon?: boolean;
@@ -141,7 +142,11 @@ export function DeleteSelectedButton({
 }
 
 /** Confirmation listing the items (5 at most), then deletion. */
-function confirmDeleteItems(db: SQLiteDatabase, items: Pick<Item, 'id' | 'name'>[], onDone: () => void) {
+function confirmDeleteItems(
+  db: SQLiteDatabase,
+  items: Pick<Item, 'id' | 'name' | 'product_ids'>[],
+  onDone: () => void,
+) {
   if (items.length === 0) return;
   confirm(
     items.length > 1 ? `Supprimer ${items.length} objets ?` : `Supprimer « ${items[0].name} » ?`,
@@ -150,7 +155,7 @@ function confirmDeleteItems(db: SQLiteDatabase, items: Pick<Item, 'id' | 'name'>
     async () => {
       await deleteItems(
         db,
-        items.map((i) => i.id),
+        items.flatMap((i) => (i.product_ids ? i.product_ids.split(',').map(Number) : [i.id])),
       );
       giveFeedback('delete');
       onDone();

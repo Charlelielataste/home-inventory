@@ -4,9 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
 
-import { adjustAmount, adjustQuantity, emptyItem, getItem, type Item, itemBatches } from '@/db/queries';
-import { itemBadges } from '@/lib/badges';
-import { isSingleDate, undatedCount } from '@/lib/batches';
+import { adjustAmount, adjustQuantity, emptyItem, getItem, type Item } from '@/db/queries';
+import { isLowStock, itemBadges } from '@/lib/badges';
 import { categoryIcon, itemIcon } from '@/lib/catalog';
 import { daysUntil, expiryWarningDays, isoToFr, monthsSince, shortExpiry } from '@/lib/dates';
 import { giveFeedback, withFeedback } from '@/lib/feedback';
@@ -123,6 +122,12 @@ export function ItemCard({ item: listed, location, onChanged, onLongPress, selec
             <Text style={font.bodyStrong} numberOfLines={2}>
               {item.name}
             </Text>
+            {/* Several cards of this product (one per date): which one this is */}
+            {(item.product_cards ?? 1) > 1 && (
+              <Text style={[font.small, { color: colors.textMuted }]} numberOfLines={1}>
+                {item.expires_at ? `Péremption : ${isoToFr(item.expires_at)}` : 'Sans date'}
+              </Text>
+            )}
           </View>
           {selection ? (
             <SelectionMark checked={selection.selected} text={quantity} />
@@ -189,7 +194,7 @@ export function ItemCard({ item: listed, location, onChanged, onLongPress, selec
             )}
             {details(item, location).map((line) =>
               'expiry' in line ? (
-                <ExpiryDetail key="expiry" lines={line.expiry} />
+                <ExpiryDetail key="expiry" line={line.expiry} />
               ) : (
                 <View key={line.label} style={[styles.listRow, styles.listRowDivider]}>
                   <Text style={font.label}>{line.label}</Text>
@@ -220,15 +225,10 @@ export function ItemCard({ item: listed, location, onChanged, onLongPress, selec
   );
 }
 
-/** One expiry line: a batch (« 2 pcs », date, « dans 3 j ») or the undated items (no date). */
-type ExpiryLine = {
-  count: string | null;
-  date: string | null;
-  status: string | null;
-  urgent: 'expired' | 'soon' | null;
-};
+/** The expiry date and how far it is (« dans 3 j », none when frozen) */
+type ExpiryLine = { date: string; status: string | null; urgent: 'expired' | 'soon' | null };
 
-type DetailLine = { label: string; value: string } | { expiry: ExpiryLine[] };
+type DetailLine = { label: string; value: string } | { expiry: ExpiryLine };
 
 /** Lines of the unfolded card (category apart, as chips); empty fields are left out. */
 function details(item: Item, location?: string): DetailLine[] {
@@ -239,63 +239,42 @@ function details(item: Item, location?: string): DetailLine[] {
   if (size) push('Contenance', `${size} chacun`);
   if (item.quantity === 0) push('Stock', 'Épuisé');
   if (item.min_quantity !== null) {
-    const low = item.quantity <= item.min_quantity;
-    push('Stock minimum', `${formatPieces(item.min_quantity)}${low ? ' · à racheter' : ''}`);
+    push('Stock minimum', `${formatPieces(item.min_quantity)}${isLowStock(item) ? ' · à racheter' : ''}`);
   }
   if (item.frozen_at) {
     const months = monthsSince(item.frozen_at);
     push('Congelé le', `${isoToFr(item.frozen_at)}${months > 0 ? ` · depuis ${months} mois` : ''}`);
   }
-  // Frozen: the dates are kept but no longer count down
-  const dated = (iso: string, count: string | null): ExpiryLine => {
-    if (item.frozen_at) return { count, date: isoToFr(iso), status: null, urgent: null };
+  if (item.expires_at && item.quantity > 0) {
+    const iso = item.expires_at;
     const days = daysUntil(iso);
-    const urgent = days < 0 ? 'expired' : days <= expiryWarningDays() ? 'soon' : null;
-    return { count, date: isoToFr(iso), status: shortExpiry(iso), urgent };
-  };
-  const batches = itemBatches(item);
-  if (!isSingleDate(batches, item.quantity)) {
-    // Bought at different times: one line per date, earliest first, then the undated ones
-    const expiry = batches.map((b) => dated(b.expires_at, formatPieces(b.quantity)));
-    const undated = undatedCount(batches, item.quantity);
-    if (undated > 0) expiry.push({ count: formatPieces(undated), date: null, status: null, urgent: null });
-    lines.push({ expiry });
-  } else if (item.expires_at) {
-    lines.push({ expiry: [dated(item.expires_at, null)] });
+    // Frozen: the date is kept but no longer counts down
+    const counting = !item.frozen_at;
+    lines.push({
+      expiry: {
+        date: isoToFr(iso),
+        status: counting ? shortExpiry(iso) : null,
+        urgent: !counting ? null : days < 0 ? 'expired' : days <= expiryWarningDays() ? 'soon' : null,
+      },
+    });
   }
   if (item.notes) push('Notes', item.notes);
   return lines;
 }
 
-/**
- * « Péremption » of the unfolded card. One date: label on the left, date and delay on the right.
- * Several (batches): label on top, then one line per batch in columns (count, date, delay), so
- * that a long list stays readable.
- */
-function ExpiryDetail({ lines }: { lines: ExpiryLine[] }) {
-  const statusColor = (l: ExpiryLine) => (l.urgent ? tones[l.urgent].fg : colors.textMuted);
-  if (lines.length === 1 && !lines[0].count) {
-    const l = lines[0];
-    return (
-      <View style={[styles.listRow, styles.listRowDivider]}>
-        <Text style={font.label}>Péremption</Text>
-        <View style={{ flex: 1, alignItems: 'flex-end' }}>
-          <Text style={styles.value}>{l.date}</Text>
-          {!!l.status && <Text style={[styles.status, { color: statusColor(l) }]}>{l.status}</Text>}
-        </View>
-      </View>
-    );
-  }
+/** « Péremption » of the unfolded card: label on the left, date and delay on the right. */
+function ExpiryDetail({ line }: { line: ExpiryLine }) {
   return (
-    <View style={[styles.listRowDivider, styles.expiryBlock]}>
+    <View style={[styles.listRow, styles.listRowDivider]}>
       <Text style={font.label}>Péremption</Text>
-      {lines.map((l) => (
-        <View key={l.date ?? 'undated'} style={styles.batchLine}>
-          <Text style={styles.batchCount}>{l.count}</Text>
-          <Text style={[styles.batchDate, !l.date && { color: colors.textMuted }]}>{l.date ?? 'sans date'}</Text>
-          {!!l.status && <Text style={[styles.status, { color: statusColor(l) }]}>{l.status}</Text>}
-        </View>
-      ))}
+      <View style={{ flex: 1, alignItems: 'flex-end' }}>
+        <Text style={styles.value}>{line.date}</Text>
+        {!!line.status && (
+          <Text style={[styles.status, { color: line.urgent ? tones[line.urgent].fg : colors.textMuted }]}>
+            {line.status}
+          </Text>
+        )}
+      </View>
     </View>
   );
 }
@@ -340,11 +319,6 @@ const styles = StyleSheet.create({
   listRowDivider: { borderTopWidth: 1, borderTopColor: colors.line },
   value: { flex: 1, textAlign: 'right', fontFamily: fonts.medium, fontSize: 14, color: colors.text },
   status: { fontFamily: fonts.medium, fontSize: 13, textAlign: 'right' },
-  expiryBlock: { paddingVertical: spacing.sm + 2, gap: spacing.xs + 2 },
-  batchLine: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
-  // Fixed width: the dates line up from one batch to the next
-  batchCount: { width: 56, fontFamily: fonts.semibold, fontSize: 14, color: colors.text },
-  batchDate: { flex: 1, fontFamily: fonts.medium, fontSize: 14, color: colors.text },
   actions: { flexDirection: 'row', gap: spacing.sm },
   actionButton: { flex: 1, minHeight: 44, paddingVertical: 8, paddingHorizontal: spacing.sm },
 });

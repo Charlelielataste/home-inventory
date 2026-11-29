@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { Platform, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { HomeTitle } from '@/components/home-name';
 import { alertCounts, useAlerts } from '@/lib/alerts';
 import { giveFeedback } from '@/lib/feedback';
 import { REMINDER_ROUTE } from '@/lib/reminders';
@@ -90,7 +91,11 @@ export default function TabsLayout() {
         headerShadowVisible: false,
         sceneStyle: { backgroundColor: colors.background },
       }}>
-      <Tabs.Screen name="index" options={tab('Chez moi', 'home')} />
+      <Tabs.Screen
+        name="index"
+        // Tab label stays « Chez moi » (short); the header shows « Chez <name> » (set in Réglages)
+        options={{ ...tab('Chez moi', 'home'), headerTitle: () => <HomeTitle /> }}
+      />
       <Tabs.Screen name="search" options={tab('Rechercher', 'search')} />
       <Tabs.Screen name="shopping" options={tab('Courses', 'cart', counts.toBuy)} />
       <Tabs.Screen name="alerts" options={tab('Péremption', 'hourglass', counts.expiry)} />

@@ -36,6 +36,7 @@ const ICONS = {
   bell: 'ph:bell-ringing-duotone',
   shield: 'ph:shield-check-duotone',
   'cart-add': 'ph:shopping-cart-simple-bold',
+  sort: 'ph:sort-ascending-bold',
 
   // ---- Tabs & illustrations (Fluent) ----
   home: 'fl:house',

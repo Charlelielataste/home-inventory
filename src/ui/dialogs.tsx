@@ -72,6 +72,7 @@ export function ModalCard({
   title,
   subtitle,
   onClose,
+  onDismiss,
   avoidKeyboard,
   children,
 }: {
@@ -79,11 +80,17 @@ export function ModalCard({
   title: string;
   subtitle?: string;
   onClose: () => void;
+  /** iOS: fully closed (another modal may open now) */
+  onDismiss?: () => void;
   avoidKeyboard?: boolean;
   children: ReactNode;
 }) {
   return (
-    <ModalFrame visible={visible} onClose={withFeedback('close', onClose)} avoidKeyboard={avoidKeyboard}>
+    <ModalFrame
+      visible={visible}
+      onClose={withFeedback('close', onClose)}
+      onDismiss={onDismiss}
+      avoidKeyboard={avoidKeyboard}>
       <View style={[modalCardStyle, avoidKeyboard && { flexShrink: 1 }]} accessibilityViewIsModal>
         <View style={{ gap: spacing.sm }}>
           <Text style={font.title}>{title}</Text>

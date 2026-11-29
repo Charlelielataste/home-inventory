@@ -48,6 +48,8 @@ export function LocationPicker({ visible, furniture, selectedId, onSelect, onClo
           ItemSeparatorComponent={Separator}
           contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xl }}
           renderSectionHeader={({ section }) => <SectionTitle sticky>{section.title}</SectionTitle>}
+          // Room for the last row's shadow: the next (opaque) header would cover it
+          renderSectionFooter={() => <View style={{ height: spacing.md }} />}
           renderItem={({ item }) => (
             <ListRow
               title={item.name}

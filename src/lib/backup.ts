@@ -3,7 +3,8 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { batchesFromDates, dumpAll, syncAllExpiry, wipeAll } from '@/db/queries';
+import { dumpAll, wipeAll } from '@/db/queries';
+import { SPLIT_BATCHES } from '@/db/schema';
 
 import { todayIso } from './dates';
 import { isMeasureUnit } from './units';
@@ -17,15 +18,16 @@ import { isMeasureUnit } from './units';
  * Backup file format. Testers keep their exports: bump it only when the format
  * changes, and keep importing every older version.
  */
-const BACKUP_VERSION = 3;
+const BACKUP_VERSION = 4;
 
 /*
  * Versions:
  * 1: `items.unit` (pcs, portion, paquet, g, kg…) + `quantity` in that unit.
  * 2: `quantity` = number of items, optional size of one item (`size` + `size_unit`),
  *    `amount` = what is left (absent / null = all full).
- * 3: `item_batches` = expiry date per batch (lib/batches.ts); `items.expires_at` = earliest.
- *    Older backups: one batch per dated item, for its whole stock.
+ * 3: `item_batches` = expiry date per batch; `items.expires_at` = earliest.
+ * 4: no more batches: one item per expiry date. A v3 backup is split like migration 10
+ *    (SPLIT_BATCHES); in older ones, an empty item loses its date (as migration 9 did).
  */
 
 type Backup = {
@@ -35,7 +37,7 @@ type Backup = {
   rooms: Record<string, unknown>[];
   furniture: Record<string, unknown>[];
   items: Record<string, unknown>[];
-  /** v3+ */
+  /** v3 only */
   item_batches?: Record<string, unknown>[];
   known_products: Record<string, unknown>[];
 };
@@ -153,11 +155,14 @@ export async function restoreBackup(db: SQLiteDatabase, data: Backup) {
       items,
     );
     if (data.item_batches) {
-      await insertRows(db, 'item_batches', ['id', 'item_id', 'quantity', 'expires_at'], data.item_batches);
-    } else {
-      await batchesFromDates(db);
+      await db.execAsync(
+        'CREATE TEMP TABLE item_batches (id INTEGER PRIMARY KEY, item_id INTEGER, quantity INTEGER, expires_at TEXT);',
+      );
+      await insertRows(db, 'temp.item_batches', ['id', 'item_id', 'quantity', 'expires_at'], data.item_batches);
+      await db.execAsync(`${SPLIT_BATCHES} DROP TABLE temp.item_batches;`);
+    } else if ((data.version ?? 1) < 3) {
+      await db.execAsync('UPDATE items SET expires_at = NULL WHERE ROUND(quantity) <= 0;');
     }
-    await syncAllExpiry(db);
     await insertRows(
       db,
       'known_products',

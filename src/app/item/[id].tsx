@@ -20,16 +20,15 @@ import {
   type FurnitureWithRoom,
   getItem,
   type Item,
-  itemBatches,
   type ItemInput,
   type KnownProduct,
   listAllFurniture,
   listKnownProducts,
+  listProduct,
   mergeIntoItem,
   rememberProduct,
   updateItem,
 } from '@/db/queries';
-import { batchesTotal, isSingleDate } from '@/lib/batches';
 import {
   categoryCanFreeze,
   categoryHasExpiry,
@@ -42,7 +41,7 @@ import {
 import { isoToFr, todayIso } from '@/lib/dates';
 import { giveFeedback } from '@/lib/feedback';
 import { type FreezerFields, locationChange, type SavedFreezer } from '@/lib/freezer';
-import { buildItemInput, fitLots, type Lots } from '@/lib/stock-form';
+import { buildItemInput } from '@/lib/stock-form';
 import { formatNumber, type MeasureUnit, parseCount } from '@/lib/units';
 import { useKeyboardHeight } from '@/lib/use-keyboard-height';
 import {
@@ -80,11 +79,10 @@ export default function ItemScreen() {
   const [category, setCategory] = useState<string>(DEFAULT_CATEGORY);
   const [subcategory, setSubcategory] = useState<string | null>(null);
   const [minText, setMinText] = useState('');
-  /** Expiry, freezing, batches (several dates; null = one date for all) */
+  /** Expiry and freezing */
   const [freezer, setFreezer] = useState<FreezerFields>({
     frozenAt: null,
     expiresText: '',
-    lots: null,
     thawedUntil: null,
   });
   const changeFreezer = (patch: Partial<FreezerFields>) => setFreezer((f) => ({ ...f, ...patch }));
@@ -125,8 +123,6 @@ export default function ItemScreen() {
     hasName: !!name.trim(),
     onProduct: applyProduct,
     onSamePack: stock.addItems,
-    // Its dates were the previous product's
-    onOtherProduct: () => changeFreezer({ lots: null }),
   });
 
   /** Fills the form with the saved item */
@@ -137,12 +133,7 @@ export default function ItemScreen() {
     setCategory(item.category ?? DEFAULT_CATEGORY);
     setSubcategory(item.subcategory);
     setMinText(item.min_quantity !== null ? formatNumber(item.min_quantity) : '');
-    const batches = itemBatches(item);
-    const fields = {
-      frozenAt: item.frozen_at,
-      expiresText: isoToFr(item.expires_at),
-      lots: isSingleDate(batches, item.quantity) ? null : { batches, base: item.quantity },
-    };
+    const fields = { frozenAt: item.frozen_at, expiresText: isoToFr(item.expires_at) };
     setFreezer({ ...fields, thawedUntil: null });
     setSaved({ ...fields, hasExpiry: !!item.expires_at });
     setNotes(item.notes ?? '');
@@ -168,18 +159,10 @@ export default function ItemScreen() {
   }, [db, itemId, initialFurnitureId]);
 
   const location = allFurniture.find((f) => f.id === furnitureId);
-  const shownLots = fitLots(freezer.lots, stock.quantity);
   // Only shown when they make sense for the category (none for tools, no « Congelé » for
   // drugs…). Still shown when the saved item has a value, so it is never silently lost.
   const showExpiry = !toBuy && (categoryHasExpiry(category) || !!saved?.hasExpiry);
   const showFrozen = !toBuy && (categoryCanFreeze(category) || !!saved?.frozenAt);
-
-  const changeLots = (lots: Lots) => {
-    changeFreezer({ lots });
-    // A date for more items than the stock holds: bought more
-    const dated = batchesTotal(lots.batches);
-    if (dated > (stock.quantity ?? 0)) stock.changeQuantity(String(dated));
-  };
 
   const moveTo = (id: number) => {
     setFurnitureId(id);
@@ -224,7 +207,6 @@ export default function ItemScreen() {
       subcategory,
       minText,
       expiresText: freezer.expiresText,
-      lots: freezer.lots,
       frozenAt: freezer.frozenAt,
       notes,
       barcode: scanner.barcode,
@@ -242,10 +224,13 @@ export default function ItemScreen() {
     if (itemId !== null) {
       await updateItem(db, itemId, input);
     } else {
-      const duplicate = await findDuplicate(db, input);
+      // Same product with another date: its own card, no question (one card per date).
+      // To buy: the product is here whatever its dates.
+      const duplicate = await findDuplicate(db, input, toBuy);
       const choice = duplicate ? await resolveDuplicate(duplicate, input, toBuy) : 'separate';
       if (choice === 'cancel') return false;
       if (choice === 'merge') await mergeIntoItem(db, duplicate!.id, input);
+      else if (choice === 'list') await listProduct(db, duplicate!.id);
       else await createItem(db, input);
     }
     await finish(input);
@@ -352,11 +337,8 @@ export default function ItemScreen() {
         <ExpirySection
           showExpiry={showExpiry}
           showFrozen={showFrozen}
-          quantity={stock.quantity}
           expiresText={freezer.expiresText}
           onExpiresChange={(expiresText) => changeFreezer({ expiresText })}
-          lots={shownLots}
-          onLotsChange={changeLots}
           frozenAt={freezer.frozenAt}
           onFrozenChange={(frozen) => changeFreezer({ frozenAt: frozen ? todayIso() : null, thawedUntil: null })}
           thawedUntil={freezer.thawedUntil}

@@ -11,7 +11,63 @@ import type { SQLiteDatabase } from 'expo-sqlite';
  *   SQLite requires rebuilding the table (create new → copy → drop → rename).
  * - Also update `backup.ts` (exported / imported columns) and keep importing
  *   older backups.
+ * - A new `items` column: also add it to `LOW_STOCK` (queries.ts), which lists its
+ *   columns one by one (some come from the grouped product): missing, the Courses tab
+ *   gets it undefined, with no error.
  */
+
+/**
+ * Splits the items whose stock is not one date for all (`item_batches`, v9) into one item per
+ * date: the item keeps its earliest batch, each other batch becomes a copy of it, and the items
+ * without a date (quantity − sum of the batches) one more copy, without a date. What was eaten
+ * of a started pack (amount below quantity × size) stays on the earliest one (eaten first).
+ * Shared by migration 10 and the import of a v3 backup (backup.ts, into a TEMP item_batches):
+ * frozen once shipped, like a migration.
+ */
+export const SPLIT_BATCHES = `
+  CREATE TEMP TABLE split_first AS
+    SELECT b.id, b.item_id, b.quantity, b.expires_at FROM item_batches b
+    WHERE b.id = (SELECT b2.id FROM item_batches b2 WHERE b2.item_id = b.item_id ORDER BY b2.expires_at, b2.id LIMIT 1);
+  CREATE TEMP TABLE split_items AS
+    SELECT i.id, f.quantity AS first_quantity, f.expires_at AS first_date,
+      CAST(ROUND(i.quantity) AS INTEGER) - (SELECT SUM(b.quantity) FROM item_batches b WHERE b.item_id = i.id) AS undated
+    FROM items i JOIN split_first f ON f.item_id = i.id
+    WHERE f.quantity < ROUND(i.quantity);
+
+  -- The other batches: a full copy each
+  INSERT INTO items (furniture_id, name, icon, quantity, size, size_unit, amount, category, subcategory,
+      min_quantity, expires_at, frozen_at, frozen_snoozed_until, barcode, notes, created_at, updated_at)
+    SELECT i.furniture_id, i.name, i.icon, b.quantity, i.size, i.size_unit,
+      CASE WHEN i.size IS NULL OR i.amount IS NULL THEN i.amount ELSE b.quantity * i.size END,
+      i.category, i.subcategory, i.min_quantity, b.expires_at, i.frozen_at, i.frozen_snoozed_until, i.barcode,
+      i.notes, i.created_at, i.updated_at
+    FROM item_batches b JOIN items i ON i.id = b.item_id
+    WHERE b.item_id IN (SELECT id FROM split_items) AND b.id NOT IN (SELECT id FROM split_first)
+    ORDER BY b.item_id, b.expires_at;
+
+  -- The items without a date: one more copy
+  INSERT INTO items (furniture_id, name, icon, quantity, size, size_unit, amount, category, subcategory,
+      min_quantity, expires_at, frozen_at, frozen_snoozed_until, barcode, notes, created_at, updated_at)
+    SELECT i.furniture_id, i.name, i.icon, s.undated, i.size, i.size_unit,
+      CASE WHEN i.size IS NULL OR i.amount IS NULL THEN i.amount ELSE s.undated * i.size END,
+      i.category, i.subcategory, i.min_quantity, NULL, i.frozen_at, i.frozen_snoozed_until, i.barcode,
+      i.notes, i.created_at, i.updated_at
+    FROM split_items s JOIN items i ON i.id = s.id
+    WHERE s.undated > 0;
+
+  -- The item itself: its earliest batch only (right-hand sides read the values before the update)
+  UPDATE items SET
+    amount = CASE WHEN size IS NULL OR amount IS NULL THEN amount
+      ELSE MAX(0, ROUND((SELECT s.first_quantity FROM split_items s WHERE s.id = items.id) * size
+        - (quantity * size - amount), 3)) END,
+    quantity = (SELECT s.first_quantity FROM split_items s WHERE s.id = items.id),
+    expires_at = (SELECT s.first_date FROM split_items s WHERE s.id = items.id)
+  WHERE id IN (SELECT id FROM split_items);
+
+  DROP TABLE split_items;
+  DROP TABLE split_first;
+`;
+
 const MIGRATIONS: Record<number, string> = {
   // v4: first schema shipped to testers (versions 1-3 were development only)
   4: `
@@ -131,6 +187,13 @@ const MIGRATIONS: Record<number, string> = {
       SELECT id, CAST(ROUND(quantity) AS INTEGER), expires_at FROM items
       WHERE expires_at IS NOT NULL AND ROUND(quantity) > 0;
     UPDATE items SET expires_at = NULL WHERE ROUND(quantity) <= 0;
+  `,
+  // v10: batches dropped (user choice: one card per expiry date, clearer than several dates on
+  // one card). An item whose stock is not one date for all is split: one item per batch, plus
+  // one for the items without a date. See SPLIT_BATCHES.
+  10: `
+    ${SPLIT_BATCHES}
+    DROP TABLE item_batches;
   `,
 };
 

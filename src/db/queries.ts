@@ -1,6 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { type Batch, cleanBatches, fitBatches, parseBatches, takeEarliest } from '@/lib/batches';
 import { todayIso, addToToday, expiryWarningDays, freezerWarningMonths } from '@/lib/dates';
 import { addToTotal, type MeasureUnit, quantityForTotal, totalForQuantity } from '@/lib/units';
 
@@ -31,7 +30,7 @@ export type Item = {
   subcategory: string | null;
   /** In items, like `quantity` */
   min_quantity: number | null;
-  /** Earliest batch date (see lib/batches.ts); the dates of every batch: `itemBatches()` */
+  /** One date for the whole card: bought another day, the product gets another card */
   expires_at: string | null;
   frozen_at: string | null;
   frozen_snoozed_until: string | null;
@@ -39,8 +38,15 @@ export type Item = {
   notes: string | null;
   created_at: string;
   updated_at: string;
-  /** Batches as JSON, from the item lists (`listItems`, `getItem`…): read with `itemBatches()` */
-  batches_json?: string | null;
+  /**
+   * Its product (same name and size in the same furniture, one card per expiry date), from
+   * the item lists: items of all its cards, its stock minimum, its number of cards.
+   */
+  product_quantity?: number;
+  product_min?: number | null;
+  product_cards?: number;
+  /** Shopping list (one row per product): ids of all its cards, comma-separated */
+  product_ids?: string;
 };
 export type ItemWithLocation = Item & { furniture_name: string; room_id: number; room_name: string };
 
@@ -55,10 +61,7 @@ export type ItemInput = {
   category: string | null;
   subcategory: string | null;
   min_quantity: number | null;
-  /** One date for the whole stock (ignored when `batches` is given) */
   expires_at: string | null;
-  /** Dates per batch; more dated items than `quantity`: the earliest are dropped */
-  batches?: Batch[];
   frozen_at: string | null;
   barcode: string | null;
   notes: string | null;
@@ -159,24 +162,33 @@ export function deleteFurniture(db: SQLiteDatabase, id: number) {
 
 // ---------- Items ----------
 
-/** Batches of item `i`, as JSON (see `itemBatches()`) */
-const BATCHES_JSON = `(SELECT json_group_array(json_array(b.quantity, b.expires_at)) FROM item_batches b
-  WHERE b.item_id = i.id) AS batches_json`;
+/**
+ * Same product as the item `i`: same furniture, same name (case-insensitive), same size.
+ * One card per expiry date (bought twice: two cards); they share the stock minimum, and low
+ * stock / the shopping list count their items together.
+ */
+const sameProduct = (p: string) =>
+  `${p}.furniture_id = i.furniture_id AND ${p}.name = i.name COLLATE NOCASE AND ${p}.size IS i.size AND ${p}.size_unit IS i.size_unit`;
 
-/** Batches of an item read by `listItems`, `getItem`…, earliest first. */
-export function itemBatches(item: Pick<Item, 'batches_json'>): Batch[] {
-  return parseBatches(item.batches_json);
-}
+/** Product columns of an item row `i` (see `Item.product_*`) */
+const PRODUCT_COLUMNS = `
+  (SELECT SUM(p.quantity) FROM items p WHERE ${sameProduct('p')}) AS product_quantity,
+  (SELECT MAX(p.min_quantity) FROM items p WHERE ${sameProduct('p')}) AS product_min,
+  (SELECT COUNT(*) FROM items p WHERE ${sameProduct('p')}) AS product_cards`;
+
+type ProductKey = Pick<Item, 'furniture_id' | 'name' | 'size' | 'size_unit'>;
+const PRODUCT_WHERE = 'furniture_id = ? AND name = ? COLLATE NOCASE AND size IS ? AND size_unit IS ?';
+const productArgs = (k: ProductKey) => [k.furniture_id, k.name, k.size, k.size_unit];
 
 export function listItems(db: SQLiteDatabase, furnitureId: number) {
   return db.getAllAsync<Item>(
-    `SELECT i.*, ${BATCHES_JSON} FROM items i WHERE i.furniture_id = ? ORDER BY i.name COLLATE NOCASE`,
+    `SELECT i.*, ${PRODUCT_COLUMNS} FROM items i WHERE i.furniture_id = ? ORDER BY i.name COLLATE NOCASE`,
     furnitureId,
   );
 }
 
 const ITEM_WITH_LOCATION = `
-  SELECT i.*, f.name AS furniture_name, r.id AS room_id, r.name AS room_name, ${BATCHES_JSON}
+  SELECT i.*, f.name AS furniture_name, r.id AS room_id, r.name AS room_name, ${PRODUCT_COLUMNS}
   FROM items i
   JOIN furniture f ON f.id = i.furniture_id
   JOIN rooms r ON r.id = f.room_id
@@ -192,10 +204,11 @@ export function getItem(db: SQLiteDatabase, id: number) {
 
 /**
  * Item of this furniture matching a scanned barcode (quick scan): same barcode, or no barcode
- * but the name remembered for it. Several (frozen, "Créer à part"): the not frozen one, the latest.
+ * but the name remembered for it. Several (frozen, one card per date): the not frozen one,
+ * the latest. With the pack size remembered for the barcode (1 by default).
  */
-export function findItemByBarcode(db: SQLiteDatabase, furnitureId: number, barcode: string) {
-  return db.getFirstAsync<Item>(
+export async function findScannedItem(db: SQLiteDatabase, furnitureId: number, barcode: string) {
+  const item = await db.getFirstAsync<Item>(
     `SELECT * FROM items WHERE furniture_id = ? AND (barcode = ? OR (barcode IS NULL AND name = (
        SELECT name FROM known_products WHERE barcode = ? ORDER BY use_count DESC LIMIT 1) COLLATE NOCASE))
      ORDER BY frozen_at IS NOT NULL, updated_at DESC LIMIT 1`,
@@ -203,18 +216,24 @@ export function findItemByBarcode(db: SQLiteDatabase, furnitureId: number, barco
     barcode,
     barcode,
   );
+  if (!item) return null;
+  return { item, pack: (await findKnownByBarcode(db, barcode))?.pack_quantity ?? 1 };
 }
 
-/** Same name (case-insensitive), same size and same frozen state in the same furniture. */
-export function findDuplicate(db: SQLiteDatabase, input: ItemInput) {
+/**
+ * Card of the same product (same name, case-insensitive, and size, in the same furniture) that
+ * a new item can be added to: same frozen state and same expiry date. `anyCard` (to buy): any
+ * card of the product, whatever its date. With the product columns.
+ */
+export function findDuplicate(db: SQLiteDatabase, input: ItemInput, anyCard = false) {
   return db.getFirstAsync<Item>(
-    `SELECT * FROM items WHERE furniture_id = ? AND name = ? COLLATE NOCASE AND size IS ? AND size_unit IS ?
-       AND (frozen_at IS NOT NULL) = ?`,
-    input.furniture_id,
-    input.name,
-    input.size,
-    input.size_unit,
+    `SELECT i.*, ${PRODUCT_COLUMNS} FROM items i
+     WHERE ${PRODUCT_WHERE} AND (? OR ((i.frozen_at IS NOT NULL) = ? AND i.expires_at IS ?))
+     ORDER BY i.quantity DESC, i.id LIMIT 1`,
+    ...productArgs(input),
+    anyCard ? 1 : 0,
     input.frozen_at ? 1 : 0,
+    input.expires_at,
   );
 }
 
@@ -223,10 +242,10 @@ export function findDuplicate(db: SQLiteDatabase, input: ItemInput) {
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 /**
- * Item writes touch several rows (items + batches) over several awaits: they run one at a time
- * (a held − / + fires faster than a write ends, which mixed up the batches) and each in a
- * transaction (app killed halfway: no date lost). A serialized write must never call another
- * one (it would wait for itself): share an inner, unserialized function instead.
+ * Item writes touch several rows (the cards of a product) over several awaits: they run one at
+ * a time (a held − / + fires faster than a write ends) and each in a transaction (app killed
+ * halfway: nothing half done). A serialized write must never call another one (it would wait
+ * for itself): share an inner, unserialized function instead.
  */
 function serialized<A extends unknown[], T>(write: (db: SQLiteDatabase, ...args: A) => Promise<T>) {
   return (db: SQLiteDatabase, ...args: A): Promise<T> => {
@@ -242,17 +261,68 @@ function serialized<A extends unknown[], T>(write: (db: SQLiteDatabase, ...args:
   };
 }
 
+function readProductKey(db: SQLiteDatabase, id: number) {
+  return db.getFirstAsync<ProductKey>('SELECT furniture_id, name, size, size_unit FROM items WHERE id = ?', id);
+}
+
 /**
- * Merges a duplicate ("Additionner"): adds the quantity and completes the existing item.
- * Expiry and freezing: keep the earliest date (the safest one).
+ * A card emptied while another card of the product is left (another date) is removed (user
+ * choice): only the last card of a product stays « Épuisé », keeping it on the shopping list.
+ * Every card empty: the oldest one stays.
+ */
+async function pruneEmptyCards(db: SQLiteDatabase, key: ProductKey | null) {
+  if (!key) return;
+  const cards = await db.getAllAsync<{ id: number; quantity: number }>(
+    `SELECT id, quantity FROM items WHERE ${PRODUCT_WHERE} ORDER BY id`,
+    ...productArgs(key),
+  );
+  if (cards.length < 2) return;
+  const empty = cards.filter((c) => c.quantity <= 0);
+  const gone = empty.slice(empty.length === cards.length ? 1 : 0).map((c) => c.id);
+  if (gone.length) await db.runAsync(`DELETE FROM items WHERE id IN (${placeholders(gone)})`, gone);
+}
+
+/** The stock minimum is the product's: the same on every card. */
+async function shareMinimum(db: SQLiteDatabase, key: ProductKey, min: number | null) {
+  await db.runAsync(
+    `UPDATE items SET min_quantity = ? WHERE ${PRODUCT_WHERE} AND min_quantity IS NOT ?`,
+    min,
+    ...productArgs(key),
+    min,
+  );
+}
+
+/** Stock minimum of the product (null: none), as `product_min` */
+async function productMinimum(db: SQLiteDatabase, key: ProductKey) {
+  const row = await db.getFirstAsync<{ min: number | null }>(
+    `SELECT MAX(min_quantity) AS min FROM items WHERE ${PRODUCT_WHERE}`,
+    ...productArgs(key),
+  );
+  return row?.min ?? null;
+}
+
+/**
+ * Adds the stock of another card of the product (merged into the row updated): its full items,
+ * and what is left of it when the product has a size. Arguments: `cardStockArgs()`.
+ */
+const ADD_CARD_STOCK = `amount = CASE WHEN size IS NULL THEN amount
+    ELSE ROUND(COALESCE(amount, quantity * size) + COALESCE(?, ? * size), 3) END,
+  quantity = quantity + ?`;
+const cardStockArgs = (card: { quantity: number; amount: number | null }) => [
+  card.amount,
+  card.quantity,
+  card.quantity,
+];
+
+/**
+ * Merges a duplicate ("Additionner", same date): adds the quantity and completes the existing
+ * item. Freezing: keep the earliest date (the safest one).
  * The rest (category, minimum, barcode, notes) is only filled if it was empty.
  */
 export const mergeIntoItem = serialized(async (db: SQLiteDatabase, id: number, input: ItemInput) => {
   await db.runAsync(
     `UPDATE items SET
-       amount = CASE WHEN size IS NULL THEN amount
-         ELSE ROUND(COALESCE(amount, quantity * size) + COALESCE(?, ? * size), 3) END,
-       quantity = quantity + ?,
+       ${ADD_CARD_STOCK},
        frozen_at = CASE WHEN frozen_at IS NULL OR ? < frozen_at THEN COALESCE(?, frozen_at) ELSE frozen_at END,
        icon = COALESCE(icon, ?),
        category = COALESCE(category, ?),
@@ -262,9 +332,7 @@ export const mergeIntoItem = serialized(async (db: SQLiteDatabase, id: number, i
        notes = COALESCE(notes, ?),
        updated_at = datetime('now')
      WHERE id = ?`,
-    input.amount,
-    input.quantity,
-    input.quantity,
+    ...cardStockArgs(input),
     input.frozen_at,
     input.frozen_at,
     input.icon,
@@ -275,54 +343,16 @@ export const mergeIntoItem = serialized(async (db: SQLiteDatabase, id: number, i
     input.notes,
     id,
   );
-  // Their dates join the existing batches (same date: added up)
-  await insertBatches(db, id, inputBatches(input));
-  await syncBatches(db, id);
+  const key = await readProductKey(db, id);
+  if (key) await shareMinimum(db, key, await productMinimum(db, key));
 });
 
-/** Batches of a form / import: given, or one date for the whole stock. */
-function inputBatches(input: ItemInput): Batch[] {
-  if (input.batches) return input.batches;
-  return input.expires_at ? [{ quantity: input.quantity, expires_at: input.expires_at }] : [];
-}
-
-async function insertBatches(db: SQLiteDatabase, itemId: number, batches: Batch[]) {
-  for (const b of cleanBatches(batches)) {
-    await db.runAsync(
-      'INSERT INTO item_batches (item_id, quantity, expires_at) VALUES (?, ?, ?)',
-      itemId,
-      b.quantity,
-      b.expires_at,
-    );
-  }
-}
-
 /**
- * After any change of the stock: one batch per date, no more dated items than the stock
- * (the earliest go first: eaten first), and `items.expires_at` = earliest batch date.
- * `removed` = items just taken out of the stock: taken from the earliest batch, even when
- * some items have no date. Writes nothing when already right (each write wakes the alerts up).
+ * A new card. Without a minimum, it takes its product's (another date of it); with one, the
+ * other cards take it. An empty card of the product (« Épuisé ») goes once this one has stock.
  */
-async function syncBatches(db: SQLiteDatabase, id: number, removed = 0) {
-  const item = await db.getFirstAsync<{ quantity: number; expires_at: string | null }>(
-    'SELECT quantity, expires_at FROM items WHERE id = ?',
-    id,
-  );
-  if (!item) return;
-  const rows = await db.getAllAsync<Batch>(
-    'SELECT quantity, expires_at FROM item_batches WHERE item_id = ? ORDER BY expires_at, id',
-    id,
-  );
-  const kept = fitBatches(takeEarliest(rows, removed), item.quantity);
-  if (JSON.stringify(kept) !== JSON.stringify(rows)) {
-    await db.runAsync('DELETE FROM item_batches WHERE item_id = ?', id);
-    await insertBatches(db, id, kept);
-  }
-  const earliest = kept[0]?.expires_at ?? null;
-  if (item.expires_at !== earliest) await db.runAsync('UPDATE items SET expires_at = ? WHERE id = ?', earliest, id);
-}
-
 export const createItem = serialized(async (db: SQLiteDatabase, input: ItemInput) => {
+  const min = input.min_quantity ?? (await productMinimum(db, input));
   const res = await db.runAsync(
     `INSERT INTO items (furniture_id, name, icon, quantity, size, size_unit, amount, category, subcategory,
        min_quantity, expires_at, frozen_at, barcode, notes)
@@ -336,19 +366,60 @@ export const createItem = serialized(async (db: SQLiteDatabase, input: ItemInput
     input.amount,
     input.category,
     input.subcategory,
-    input.min_quantity,
+    min,
     input.expires_at,
     input.frozen_at,
     input.barcode,
     input.notes,
   );
-  const id = res.lastInsertRowId;
-  await insertBatches(db, id, inputBatches(input));
-  await syncBatches(db, id);
-  return id;
+  await shareMinimum(db, input, min);
+  await pruneEmptyCards(db, input);
+  return res.lastInsertRowId;
 });
 
+/**
+ * One card per date: the card `id`, just saved, takes in the other card of its product with the
+ * same date and frozen state (a date given to the card « Sans date », a card moved next to the
+ * same product…). The fields just saved are kept; frozen: the earliest freezing date.
+ */
+async function joinSameDate(db: SQLiteDatabase, id: number) {
+  const other = await db.getFirstAsync<{
+    id: number;
+    quantity: number;
+    amount: number | null;
+    frozen_at: string | null;
+  }>(
+    `SELECT o.id, o.quantity, o.amount, o.frozen_at FROM items i JOIN items o ON o.id <> i.id AND ${sameProduct('o')}
+       AND o.expires_at IS i.expires_at AND (o.frozen_at IS NULL) = (i.frozen_at IS NULL)
+     WHERE i.id = ? AND i.quantity > 0 AND o.quantity > 0
+     ORDER BY o.id LIMIT 1`,
+    id,
+  );
+  if (!other) return;
+  await db.runAsync(
+    `UPDATE items SET
+       ${ADD_CARD_STOCK},
+       frozen_at = CASE WHEN frozen_at IS NOT NULL AND ? < frozen_at THEN ? ELSE frozen_at END,
+       updated_at = datetime('now')
+     WHERE id = ?`,
+    ...cardStockArgs(other),
+    other.frozen_at,
+    other.frozen_at,
+    id,
+  );
+  await db.runAsync('DELETE FROM items WHERE id = ?', other.id);
+}
+
+/**
+ * Saves the form. A changed minimum goes to every card of the product; unchanged and empty
+ * (moved next to the same product, renamed like it), it takes the product's. Same date as
+ * another card of the product: one card (`joinSameDate()`).
+ */
 export const updateItem = serialized(async (db: SQLiteDatabase, id: number, input: ItemInput) => {
+  const before = await db.getFirstAsync<{ min_quantity: number | null }>(
+    'SELECT min_quantity FROM items WHERE id = ?',
+    id,
+  );
   await db.runAsync(
     `UPDATE items SET furniture_id = ?, name = ?, icon = ?, quantity = ?, size = ?, size_unit = ?, amount = ?, category = ?,
        subcategory = ?,
@@ -374,18 +445,22 @@ export const updateItem = serialized(async (db: SQLiteDatabase, id: number, inpu
     input.notes,
     id,
   );
-  await db.runAsync('DELETE FROM item_batches WHERE item_id = ?', id);
-  await insertBatches(db, id, inputBatches(input));
-  await syncBatches(db, id);
+  const changed = before?.min_quantity !== input.min_quantity;
+  await shareMinimum(db, input, changed ? input.min_quantity : await productMinimum(db, input));
+  await joinSameDate(db, id);
+  await pruneEmptyCards(db, input);
 });
 
-type StockRow = { quantity: number; size: number | null; amount: number | null };
+type StockRow = ProductKey & { quantity: number; amount: number | null };
 
 function readStock(db: SQLiteDatabase, id: number) {
-  return db.getFirstAsync<StockRow>('SELECT quantity, size, amount FROM items WHERE id = ?', id);
+  return db.getFirstAsync<StockRow>(
+    'SELECT furniture_id, name, size, size_unit, quantity, amount FROM items WHERE id = ?',
+    id,
+  );
 }
 
-/** Writes the new stock, then fits the batches: `removed` items go from the earliest batch. */
+/** Writes the new stock; emptied, the card may go (`pruneEmptyCards()`). */
 async function writeStock(db: SQLiteDatabase, id: number, before: StockRow, quantity: number, amount: number | null) {
   await db.runAsync(
     "UPDATE items SET quantity = ?, amount = ?, updated_at = datetime('now') WHERE id = ?",
@@ -393,7 +468,7 @@ async function writeStock(db: SQLiteDatabase, id: number, before: StockRow, quan
     amount,
     id,
   );
-  await syncBatches(db, id, Math.max(0, before.quantity - quantity));
+  if (quantity <= 0) await pruneEmptyCards(db, before);
 }
 
 /** Not serialized: shared by `adjustQuantity()` and `addStock()`. */
@@ -410,23 +485,66 @@ async function changeQuantity(db: SQLiteDatabase, id: number, delta: number) {
 /**
  * Adds (or removes) items to the stock, never below 0. With a size, what is left follows
  * `totalForQuantity()`: one more = one more full item, one less = the started one is gone
- * (2 × 500 g with 800 g left, −1 → 1 × 500 g). Fewer items: the earliest batch goes first;
- * more: the new ones have no date yet.
+ * (2 × 500 g with 800 g left, −1 → 1 × 500 g).
  */
 export const adjustQuantity = serialized(changeQuantity);
 
+/** Bought `quantity` full items; `expires_at` undefined: no date asked (frozen, nothing that expires). */
+export type Restock = { quantity: number; expires_at?: string | null };
+
 /**
- * Bought `count` more (Courses): full items, with their own expiry date when given
- * (a new batch, the older ones keep theirs; same date = merged by `syncBatches()`).
+ * Card of `product` getting items bought with this expiry date: the card of that date, else an
+ * empty card (« Épuisé », it takes the date), else a new card (copy of the product, empty).
  */
-export const addStock = serialized(async (db: SQLiteDatabase, id: number, count: number, expiresAt: string | null) => {
-  await changeQuantity(db, id, count);
-  if (!expiresAt) return;
-  await insertBatches(db, id, [{ quantity: count, expires_at: expiresAt }]);
-  await syncBatches(db, id);
+async function restockCard(db: SQLiteDatabase, product: Item, expiresAt: string | null) {
+  const args = productArgs(product);
+  const same = await db.getFirstAsync<{ id: number }>(
+    `SELECT id FROM items WHERE ${PRODUCT_WHERE} AND quantity > 0 AND expires_at IS ?
+       AND (frozen_at IS NOT NULL) = ? ORDER BY id LIMIT 1`,
+    ...args,
+    expiresAt,
+    product.frozen_at ? 1 : 0,
+  );
+  if (same) return same.id;
+  const empty = await db.getFirstAsync<{ id: number }>(
+    `SELECT id FROM items WHERE ${PRODUCT_WHERE} AND quantity <= 0 ORDER BY id LIMIT 1`,
+    ...args,
+  );
+  if (empty) {
+    await db.runAsync('UPDATE items SET expires_at = ? WHERE id = ?', expiresAt, empty.id);
+    return empty.id;
+  }
+  const res = await db.runAsync(
+    `INSERT INTO items (furniture_id, name, icon, quantity, size, size_unit, amount, category, subcategory,
+       min_quantity, expires_at, frozen_at, barcode, notes)
+     SELECT furniture_id, name, icon, 0, size, size_unit, CASE WHEN size IS NULL THEN NULL ELSE 0 END, category,
+       subcategory, min_quantity, ?, CASE WHEN frozen_at IS NULL THEN NULL ELSE ? END, barcode, notes
+     FROM items WHERE id = ?`,
+    expiresAt,
+    todayIso(),
+    product.id,
+  );
+  return res.lastInsertRowId;
+}
+
+/**
+ * Bought more (Courses, quick scan): full items, each date on its own card (`restockCard()`).
+ * `id`: a card of the product. Returns the card written last (null: product gone).
+ */
+export const addStock = serialized(async (db: SQLiteDatabase, id: number, parts: Restock[]) => {
+  const product = await db.getFirstAsync<Item>('SELECT * FROM items WHERE id = ?', id);
+  if (!product) return null;
+  let last: number | null = null;
+  for (const part of parts) {
+    if (part.quantity <= 0) continue;
+    last = part.expires_at === undefined ? product.id : await restockCard(db, product, part.expires_at);
+    await changeQuantity(db, last, part.quantity);
+  }
+  await pruneEmptyCards(db, product);
+  return last;
 });
 
-/** Everything used up (« Épuisé »): 0 items, nothing left (no date either). */
+/** Everything used up (« Épuisé »): 0 items, nothing left. */
 export const emptyItem = serialized(async (db: SQLiteDatabase, id: number) => {
   const item = await readStock(db, id);
   if (item) await writeStock(db, id, item, 0, item.size ? 0 : null);
@@ -442,6 +560,17 @@ export const adjustAmount = serialized(async (db: SQLiteDatabase, id: number, de
   if (!item?.size) return;
   const amount = addToTotal(item.amount ?? item.quantity * item.size, delta);
   await writeStock(db, id, item, quantityForTotal(amount, item.size), amount);
+});
+
+/** To buy (Courses +) a product already here: its minimum = its stock, so it is on the list now. */
+export const listProduct = serialized(async (db: SQLiteDatabase, id: number) => {
+  const key = await readProductKey(db, id);
+  if (!key) return;
+  const row = await db.getFirstAsync<{ total: number }>(
+    `SELECT SUM(quantity) AS total FROM items WHERE ${PRODUCT_WHERE}`,
+    ...productArgs(key),
+  );
+  await shareMinimum(db, key, row?.total ?? 0);
 });
 
 const placeholders = (ids: unknown[]) => ids.map(() => '?').join(', ');
@@ -465,54 +594,73 @@ export function deleteItems(db: SQLiteDatabase, ids: number[]) {
   return db.runAsync(`DELETE FROM items WHERE id IN (${placeholders(ids)})`, ids);
 }
 
-/**
- * Quick scan of a furniture: the product already there (`findItemByBarcode()`) gets one more
- * pack (+1, +6 for a pack of 6, `known_products.pack_quantity`). Returns the updated item and
- * the pack added, null when the product is not in this furniture yet.
- */
-export const addPackByBarcode = serialized(async (db: SQLiteDatabase, furnitureId: number, barcode: string) => {
-  const found = await findItemByBarcode(db, furnitureId, barcode);
-  if (!found) return null;
-  const pack = (await findKnownByBarcode(db, barcode))?.pack_quantity ?? 1;
-  await changeQuantity(db, found.id, pack);
-  const item = await getItem(db, found.id);
-  return item ? { item, pack } : null;
-});
-
 // ---------- Alerts ----------
+
+/**
+ * Products to buy: one row per product (its first card), with the stock of all its cards
+ * (`quantity`, `amount`, `min_quantity` = the product's), at or below its minimum.
+ * `product_ids`: every card, comma-separated (deleting the product from the list).
+ * Columns listed one by one (not `i.*`: some come from the product `g`): a new `items`
+ * column must be added here too.
+ */
+const LOW_STOCK = `
+  SELECT i.id, i.furniture_id, i.name, i.icon, g.quantity, i.size, i.size_unit, g.amount, i.category, i.subcategory,
+    g.min_quantity, g.expires_at, i.frozen_at, i.frozen_snoozed_until, i.barcode, i.notes, i.created_at, i.updated_at,
+    f.name AS furniture_name, r.id AS room_id, r.name AS room_name,
+    g.quantity AS product_quantity, g.min_quantity AS product_min, g.cards AS product_cards, g.ids AS product_ids
+  FROM (
+    SELECT MIN(id) AS id, SUM(quantity) AS quantity,
+      CASE WHEN COUNT(amount) = 0 THEN NULL ELSE ROUND(SUM(COALESCE(amount, quantity * size)), 3) END AS amount,
+      MAX(min_quantity) AS min_quantity,
+      MIN(CASE WHEN quantity > 0 AND frozen_at IS NULL THEN expires_at END) AS expires_at,
+      COUNT(*) AS cards, group_concat(id) AS ids
+    FROM items GROUP BY furniture_id, name COLLATE NOCASE, size, size_unit
+  ) g
+  JOIN items i ON i.id = g.id
+  JOIN furniture f ON f.id = i.furniture_id
+  JOIN rooms r ON r.id = f.room_id
+  WHERE g.min_quantity IS NOT NULL AND g.quantity <= g.min_quantity
+  ORDER BY i.category, i.subcategory, i.name COLLATE NOCASE
+`;
 
 export async function getAlerts(db: SQLiteDatabase) {
   const today = todayIso();
   const soon = addToToday({ days: expiryWarningDays() });
   const frozenLimit = addToToday({ months: -freezerWarningMonths() });
+  // An empty card has nothing left to expire
   const [lowStock, expired, expiringSoon, frozenLong, partlyDated] = await Promise.all([
+    db.getAllAsync<ItemWithLocation>(LOW_STOCK),
     db.getAllAsync<ItemWithLocation>(
-      `${ITEM_WITH_LOCATION} WHERE i.min_quantity IS NOT NULL AND i.quantity <= i.min_quantity
-       ORDER BY i.category, i.subcategory, i.name COLLATE NOCASE`,
-    ),
-    db.getAllAsync<ItemWithLocation>(
-      `${ITEM_WITH_LOCATION} WHERE i.expires_at IS NOT NULL AND i.frozen_at IS NULL AND i.expires_at < ? ORDER BY i.expires_at`,
+      `${ITEM_WITH_LOCATION} WHERE i.quantity > 0 AND i.expires_at IS NOT NULL AND i.frozen_at IS NULL
+         AND i.expires_at < ?
+       ORDER BY i.expires_at`,
       today,
     ),
     db.getAllAsync<ItemWithLocation>(
-      `${ITEM_WITH_LOCATION} WHERE i.expires_at IS NOT NULL AND i.frozen_at IS NULL AND i.expires_at >= ? AND i.expires_at <= ?
+      `${ITEM_WITH_LOCATION} WHERE i.quantity > 0 AND i.expires_at IS NOT NULL AND i.frozen_at IS NULL
+         AND i.expires_at >= ? AND i.expires_at <= ?
        ORDER BY i.expires_at`,
       today,
       soon,
     ),
     db.getAllAsync<ItemWithLocation>(
-      `${ITEM_WITH_LOCATION} WHERE i.frozen_at IS NOT NULL AND i.frozen_at <= ?
+      `${ITEM_WITH_LOCATION} WHERE i.quantity > 0 AND i.frozen_at IS NOT NULL AND i.frozen_at <= ?
          AND (i.frozen_snoozed_until IS NULL OR i.frozen_snoozed_until <= ?)
        ORDER BY i.frozen_at`,
       frozenLimit,
       today,
     ),
-    // Some items dated, others not (2 × 27/11 + 1 without a date): a date was forgotten.
-    // Frozen ones are left out: their expiry is not tracked.
-    db.getAllAsync<ItemWithLocation>(
-      `${ITEM_WITH_LOCATION} WHERE i.frozen_at IS NULL
-         AND (SELECT SUM(b.quantity) FROM item_batches b WHERE b.item_id = i.id) < ROUND(i.quantity)
-       ORDER BY i.name COLLATE NOCASE`,
+    // Missing dates: a card without a date while another card of the product has one (a date
+    // forgotten when buying more). Only the home banner leads there (`/undated`).
+    db.getAllAsync<ItemWithLocation & { other_dates: string }>(
+      `SELECT * FROM (
+         SELECT q.*, (SELECT GROUP_CONCAT(d, ',') FROM (
+             SELECT DISTINCT o.expires_at AS d FROM items o WHERE ${sameProduct('o')} AND o.quantity > 0
+               AND o.frozen_at IS NULL AND o.expires_at IS NOT NULL ORDER BY o.expires_at)) AS other_dates
+         FROM (${ITEM_WITH_LOCATION} WHERE i.quantity > 0 AND i.expires_at IS NULL AND i.frozen_at IS NULL) q
+         JOIN items i ON i.id = q.id
+       ) WHERE other_dates IS NOT NULL
+       ORDER BY name COLLATE NOCASE`,
     ),
   ]);
   return { lowStock, expired, expiringSoon, frozenLong, partlyDated };
@@ -522,18 +670,12 @@ export type Alerts = Awaited<ReturnType<typeof getAlerts>>;
 
 export type ReminderItem = Pick<Item, 'name' | 'expires_at' | 'frozen_at' | 'frozen_snoozed_until'>;
 
-/**
- * What may need a future reminder: each batch not yet expired (of items not frozen: one row
- * per date, so a product bought twice is reminded for both), and the frozen items.
- */
+/** What may need a future reminder: the cards in stock not expired yet (not frozen), and the frozen ones. */
 export function listReminderItems(db: SQLiteDatabase) {
   return db.getAllAsync<ReminderItem>(
-    `SELECT i.name, b.expires_at, NULL AS frozen_at, NULL AS frozen_snoozed_until
-       FROM item_batches b JOIN items i ON i.id = b.item_id
-       WHERE i.frozen_at IS NULL AND b.expires_at >= ?
-     UNION ALL
-     SELECT name, expires_at, frozen_at, frozen_snoozed_until FROM items WHERE frozen_at IS NOT NULL
-     ORDER BY 1 COLLATE NOCASE`,
+    `SELECT name, expires_at, frozen_at, frozen_snoozed_until FROM items
+     WHERE quantity > 0 AND (frozen_at IS NOT NULL OR expires_at >= ?)
+     ORDER BY name COLLATE NOCASE`,
     todayIso(),
   );
 }
@@ -614,9 +756,7 @@ export async function getStats(db: SQLiteDatabase) {
 
 /** Empties every table (also used when importing a backup). */
 export function wipeAll(db: SQLiteDatabase) {
-  return db.execAsync(
-    'DELETE FROM item_batches; DELETE FROM items; DELETE FROM furniture; DELETE FROM rooms; DELETE FROM known_products;',
-  );
+  return db.execAsync('DELETE FROM items; DELETE FROM furniture; DELETE FROM rooms; DELETE FROM known_products;');
 }
 
 /** Every row of every table, as stored (backup export). */
@@ -625,28 +765,8 @@ export async function dumpAll(db: SQLiteDatabase) {
     rooms: await db.getAllAsync<Record<string, unknown>>('SELECT * FROM rooms'),
     furniture: await db.getAllAsync<Record<string, unknown>>('SELECT * FROM furniture'),
     items: await db.getAllAsync<Record<string, unknown>>('SELECT * FROM items'),
-    item_batches: await db.getAllAsync<Record<string, unknown>>('SELECT * FROM item_batches'),
     known_products: await db.getAllAsync<Record<string, unknown>>('SELECT * FROM known_products'),
   };
-}
-
-/**
- * After importing a backup older than batches (v1, v2): one batch per dated item, as
- * migration 9 did (an empty item has nothing left to expire).
- */
-export function batchesFromDates(db: SQLiteDatabase) {
-  return db.execAsync(`
-    INSERT INTO item_batches (item_id, quantity, expires_at)
-      SELECT id, CAST(ROUND(quantity) AS INTEGER), expires_at FROM items
-      WHERE expires_at IS NOT NULL AND ROUND(quantity) > 0;
-  `);
-}
-
-/** After an import: every item's date = its earliest batch. */
-export function syncAllExpiry(db: SQLiteDatabase) {
-  return db.execAsync(
-    'UPDATE items SET expires_at = (SELECT MIN(b.expires_at) FROM item_batches b WHERE b.item_id = items.id);',
-  );
 }
 
 /** Creates several rooms at once (single transaction). */

@@ -7,7 +7,7 @@ import { ItemRow } from '@/components/item-row';
 import { ReminderSettingsModal } from '@/components/reminder-settings';
 import { DeleteSelectedButton, SelectionBar, useSelection } from '@/components/selection';
 import { TabHeaderButton } from '@/components/tab-header-button';
-import { itemBatches, type ItemWithLocation, snoozeFrozen } from '@/db/queries';
+import { type ItemWithLocation, snoozeFrozen } from '@/db/queries';
 import { useAlerts } from '@/lib/alerts';
 import { describeExpiry, describeExpiryWindow, isoToFr, monthsSince } from '@/lib/dates';
 import { giveFeedback } from '@/lib/feedback';
@@ -148,13 +148,7 @@ export default function AlertsScreen() {
   );
 }
 
-/**
- * "Périme demain", and how many when only part of the stock is concerned (bought at
- * different times): "Périmé depuis 2 jours : 1 sur 3".
- */
+/** "Périme demain" */
 function expirySubtitle(item: ItemWithLocation) {
-  if (!item.expires_at) return undefined;
-  const first = itemBatches(item)[0];
-  const when = describeExpiry(item.expires_at);
-  return first && first.quantity < item.quantity ? `${when} : ${first.quantity} sur ${item.quantity}` : when;
+  return item.expires_at ? describeExpiry(item.expires_at) : undefined;
 }

@@ -5,8 +5,7 @@
  */
 import type { Item, ItemInput } from '@/db/queries';
 
-import { type Batch, fitBatches, takeEarliest } from './batches';
-import { frToIso } from './dates';
+import { INVALID_DATE, parseOptionalDate } from './dates';
 import { capitalize } from './text';
 import {
   formatNumber,
@@ -27,12 +26,6 @@ export const DEFAULT_SIZE_UNIT: MeasureUnit = 'g';
  * ('' = every item is full: follows quantity × size). Each one moves the other.
  */
 export type StockText = { quantity: string; amount: string };
-
-/**
- * Several dates (bought at different times): one batch per date, for a stock of `base`
- * items (fewer items now = taken from the earliest batch)
- */
-export type Lots = { batches: Batch[]; base: number };
 
 /** The stock fields as numbers. `total`: what is left in all (unit of the size), null without size. */
 export function readStock(stock: StockText, sizeText: string) {
@@ -86,11 +79,6 @@ export function stepSize(sizeText: string, step: number, direction: 1 | -1): str
   return value > 0 ? formatNumber(value) : '';
 }
 
-/** Batches that fit in the stock: fewer items = the earliest batch goes first, as in the lists */
-export function fitLots(lots: Lots | null, quantity: number | null): Batch[] | null {
-  return lots && fitBatches(takeEarliest(lots.batches, Math.max(0, lots.base - (quantity ?? 0))), quantity ?? 0);
-}
-
 export type ItemForm = {
   name: string;
   icon: string | null;
@@ -101,7 +89,6 @@ export type ItemForm = {
   subcategory: string | null;
   minText: string;
   expiresText: string;
-  lots: Lots | null;
   frozenAt: string | null;
   notes: string;
   barcode: string | null;
@@ -118,7 +105,7 @@ export function buildItemInput(form: ItemForm): { input: ItemInput } | { error: 
   const { quantity, size, hasSize, total } = readStock(form.stock, form.sizeText);
   const name = capitalize(form.name);
   const min = form.minText.trim() ? parseCount(form.minText) : null;
-  const expiresIso = form.expiresText.trim() ? frToIso(form.expiresText) : null;
+  const expiresIso = parseOptionalDate(form.expiresText);
 
   if (!name) return { error: ['Nom manquant', "Donne un nom à l'objet."] };
   if (quantity === null) return { error: ['Quantité invalide', 'Saisis un nombre entier : 0, 1, 2…'] };
@@ -131,12 +118,9 @@ export function buildItemInput(form: ItemForm): { input: ItemInput } | { error: 
   if (form.minText.trim() && min === null) {
     return { error: ['Stock minimum invalide', 'Saisis un nombre entier : 1, 2…'] };
   }
-  if (form.showExpiry && form.expiresText.trim() && !expiresIso) {
-    return { error: ['Date invalide', 'Format attendu : JJ/MM/AAAA.'] };
-  }
+  if (form.showExpiry && expiresIso === undefined) return { error: [...INVALID_DATE] };
   if (!form.furnitureId) return { error: ['Emplacement manquant', 'Choisis où est rangé cet objet.'] };
 
-  const lots = fitLots(form.lots, quantity);
   return {
     input: {
       furniture_id: form.furnitureId,
@@ -151,9 +135,8 @@ export function buildItemInput(form: ItemForm): { input: ItemInput } | { error: 
       category: form.category,
       subcategory: form.subcategory,
       min_quantity: form.toBuy ? 0 : min,
-      expires_at: form.showExpiry ? (lots ? (lots[0]?.expires_at ?? null) : expiresIso) : null,
-      // Several dates: given per batch; one date: for the whole stock
-      batches: !form.showExpiry ? [] : lots ? fitBatches(lots, form.toBuy ? 0 : quantity) : undefined,
+      // One date for the whole card (bought another day: another card)
+      expires_at: form.showExpiry && !form.toBuy ? (expiresIso ?? null) : null,
       frozen_at: form.showFrozen ? form.frozenAt : null,
       barcode: form.barcode,
       notes: form.notes.trim() || null,

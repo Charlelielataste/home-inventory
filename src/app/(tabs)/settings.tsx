@@ -5,9 +5,11 @@ import { Linking, ScrollView, Switch, Text, View } from 'react-native';
 
 import { forgetKnownProducts, getStats, wipeAll } from '@/db/queries';
 import { exportBackup, pickBackup, restoreBackup } from '@/lib/backup';
+import { HomeNameModal } from '@/components/home-name';
 import { useAlerts } from '@/lib/alerts';
 import { isoToFr, REMINDER_HOUR } from '@/lib/dates';
 import { type FeedbackPrefs, giveFeedback, setFeedbackPref, useFeedbackPrefs } from '@/lib/feedback';
+import { homeTitle, useHomeName } from '@/lib/home-name';
 import { describeExpiryDelay, useReminderPrefs } from '@/lib/reminder-prefs';
 import { getReminderPermission, requestReminderPermission } from '@/lib/reminders';
 import { plural } from '@/lib/text';
@@ -47,6 +49,8 @@ export default function SettingsScreen() {
 
   // Notification permission, re-read on focus (it can be changed in the system settings)
   const [permission, setPermission] = useState<PermissionResponse>();
+  const homeName = useHomeName();
+  const [nameOpen, setNameOpen] = useState(false);
   useFocusEffect(
     useCallback(() => {
       getReminderPermission().then(setPermission, () => {});
@@ -157,7 +161,14 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl * 2 }}>
-      <SectionTitle first>Inventaire</SectionTitle>
+      <SectionTitle first>Accueil</SectionTitle>
+      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+        <Hint>Le nom affiché en haut de l’accueil.</Hint>
+        <Button title={homeTitle(homeName)} variant="secondary" onPress={() => setNameOpen(true)} />
+      </View>
+      <HomeNameModal visible={nameOpen} onClose={() => setNameOpen(false)} />
+
+      <SectionTitle>Inventaire</SectionTitle>
       <View style={{ flexDirection: 'row', paddingHorizontal: spacing.lg, gap: spacing.sm }}>
         <Stat icon="home" value={stats?.rooms} label="pièces" />
         <Stat icon="file-box" value={stats?.furniture} label="rangements" />

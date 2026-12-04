@@ -90,6 +90,8 @@ export type ItemForm = {
   minText: string;
   expiresText: string;
   frozenAt: string | null;
+  /** Servings of one item ('' = not given) */
+  servingsText: string;
   notes: string;
   barcode: string | null;
   furnitureId: number | null;
@@ -98,6 +100,7 @@ export type ItemForm = {
   /** Fields shown for the category (a hidden one is not saved) */
   showExpiry: boolean;
   showFrozen: boolean;
+  showServings: boolean;
 };
 
 /** Checks the form; the first problem found is returned as [title, message]. */
@@ -106,6 +109,7 @@ export function buildItemInput(form: ItemForm): { input: ItemInput } | { error: 
   const name = capitalize(form.name);
   const min = form.minText.trim() ? parseCount(form.minText) : null;
   const expiresIso = parseOptionalDate(form.expiresText);
+  const servings = form.servingsText.trim() ? parseCount(form.servingsText) : null;
 
   if (!name) return { error: ['Nom manquant', "Donne un nom à l'objet."] };
   if (quantity === null) return { error: ['Quantité invalide', 'Saisis un nombre entier : 0, 1, 2…'] };
@@ -117,6 +121,9 @@ export function buildItemInput(form: ItemForm): { input: ItemInput } | { error: 
   }
   if (form.minText.trim() && min === null) {
     return { error: ['Stock minimum invalide', 'Saisis un nombre entier : 1, 2…'] };
+  }
+  if (form.showServings && form.servingsText.trim() && (servings === null || servings < 1)) {
+    return { error: ['Portions invalides', 'Saisis un nombre entier : 1, 2, 4…'] };
   }
   if (form.showExpiry && expiresIso === undefined) return { error: [...INVALID_DATE] };
   if (!form.furnitureId) return { error: ['Emplacement manquant', 'Choisis où est rangé cet objet.'] };
@@ -138,6 +145,7 @@ export function buildItemInput(form: ItemForm): { input: ItemInput } | { error: 
       // One date for the whole card (bought another day: another card)
       expires_at: form.showExpiry && !form.toBuy ? (expiresIso ?? null) : null,
       frozen_at: form.showFrozen ? form.frozenAt : null,
+      servings: form.showServings ? servings : null,
       barcode: form.barcode,
       notes: form.notes.trim() || null,
     },

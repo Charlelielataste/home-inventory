@@ -29,6 +29,7 @@ const item = (furnitureId: number, demo: Demo): ItemInput => ({
   min_quantity: null,
   expires_at: null,
   frozen_at: null,
+  servings: null,
   barcode: null,
   notes: null,
   ...demo,
@@ -84,6 +85,7 @@ export async function seedDemoData(db: SQLiteDatabase) {
       size_unit: 'g',
       subcategory: 'Viande',
       expires_at: inDays(1),
+      servings: 2,
     }),
     item(fridge, {
       name: 'Fromage râpé',

@@ -149,8 +149,8 @@ export async function restoreBackup(db: SQLiteDatabase, data: Backup) {
       // prettier-ignore
       [
         'id', 'furniture_id', 'name', 'icon', 'quantity', 'size', 'size_unit', 'amount', 'category', 'subcategory',
-        'min_quantity', 'expires_at', 'frozen_at', 'frozen_snoozed_until', 'barcode', 'notes', 'created_at',
-        'updated_at',
+        'min_quantity', 'expires_at', 'frozen_at', 'frozen_snoozed_until', 'servings', 'barcode', 'notes',
+        'created_at', 'updated_at',
       ],
       items,
     );

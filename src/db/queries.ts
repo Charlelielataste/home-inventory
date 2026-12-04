@@ -34,6 +34,8 @@ export type Item = {
   expires_at: string | null;
   frozen_at: string | null;
   frozen_snoozed_until: string | null;
+  /** Servings of ONE item (a 1 kg chicken → 4), null = not given */
+  servings: number | null;
   barcode: string | null;
   notes: string | null;
   created_at: string;
@@ -63,6 +65,7 @@ export type ItemInput = {
   min_quantity: number | null;
   expires_at: string | null;
   frozen_at: string | null;
+  servings: number | null;
   barcode: string | null;
   notes: string | null;
 };
@@ -328,6 +331,7 @@ export const mergeIntoItem = serialized(async (db: SQLiteDatabase, id: number, i
        category = COALESCE(category, ?),
        subcategory = CASE WHEN category IS NULL THEN ? ELSE subcategory END,
        min_quantity = COALESCE(min_quantity, ?),
+       servings = COALESCE(servings, ?),
        barcode = COALESCE(barcode, ?),
        notes = COALESCE(notes, ?),
        updated_at = datetime('now')
@@ -339,6 +343,7 @@ export const mergeIntoItem = serialized(async (db: SQLiteDatabase, id: number, i
     input.category,
     input.subcategory,
     input.min_quantity,
+    input.servings,
     input.barcode,
     input.notes,
     id,
@@ -355,8 +360,8 @@ export const createItem = serialized(async (db: SQLiteDatabase, input: ItemInput
   const min = input.min_quantity ?? (await productMinimum(db, input));
   const res = await db.runAsync(
     `INSERT INTO items (furniture_id, name, icon, quantity, size, size_unit, amount, category, subcategory,
-       min_quantity, expires_at, frozen_at, barcode, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       min_quantity, expires_at, frozen_at, servings, barcode, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     input.furniture_id,
     input.name,
     input.icon,
@@ -369,6 +374,7 @@ export const createItem = serialized(async (db: SQLiteDatabase, input: ItemInput
     min,
     input.expires_at,
     input.frozen_at,
+    input.servings,
     input.barcode,
     input.notes,
   );
@@ -426,7 +432,7 @@ export const updateItem = serialized(async (db: SQLiteDatabase, id: number, inpu
        min_quantity = ?, expires_at = ?,
        -- the snoozed reminder is reset when the frozen state / date changes
        frozen_snoozed_until = CASE WHEN frozen_at IS ? THEN frozen_snoozed_until ELSE NULL END,
-       frozen_at = ?, barcode = ?, notes = ?, updated_at = datetime('now')
+       frozen_at = ?, servings = ?, barcode = ?, notes = ?, updated_at = datetime('now')
      WHERE id = ?`,
     input.furniture_id,
     input.name,
@@ -441,6 +447,7 @@ export const updateItem = serialized(async (db: SQLiteDatabase, id: number, inpu
     input.expires_at,
     input.frozen_at,
     input.frozen_at,
+    input.servings,
     input.barcode,
     input.notes,
     id,
@@ -516,9 +523,9 @@ async function restockCard(db: SQLiteDatabase, product: Item, expiresAt: string 
   }
   const res = await db.runAsync(
     `INSERT INTO items (furniture_id, name, icon, quantity, size, size_unit, amount, category, subcategory,
-       min_quantity, expires_at, frozen_at, barcode, notes)
+       min_quantity, expires_at, frozen_at, servings, barcode, notes)
      SELECT furniture_id, name, icon, 0, size, size_unit, CASE WHEN size IS NULL THEN NULL ELSE 0 END, category,
-       subcategory, min_quantity, ?, CASE WHEN frozen_at IS NULL THEN NULL ELSE ? END, barcode, notes
+       subcategory, min_quantity, ?, CASE WHEN frozen_at IS NULL THEN NULL ELSE ? END, servings, barcode, notes
      FROM items WHERE id = ?`,
     expiresAt,
     todayIso(),
@@ -605,7 +612,7 @@ export function deleteItems(db: SQLiteDatabase, ids: number[]) {
  */
 const LOW_STOCK = `
   SELECT i.id, i.furniture_id, i.name, i.icon, g.quantity, i.size, i.size_unit, g.amount, i.category, i.subcategory,
-    g.min_quantity, g.expires_at, i.frozen_at, i.frozen_snoozed_until, i.barcode, i.notes, i.created_at, i.updated_at,
+    g.min_quantity, g.expires_at, i.frozen_at, i.frozen_snoozed_until, i.servings, i.barcode, i.notes, i.created_at, i.updated_at,
     f.name AS furniture_name, r.id AS room_id, r.name AS room_name,
     g.quantity AS product_quantity, g.min_quantity AS product_min, g.cards AS product_cards, g.ids AS product_ids
   FROM (

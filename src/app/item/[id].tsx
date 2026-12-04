@@ -32,6 +32,7 @@ import {
 import {
   categoryCanFreeze,
   categoryHasExpiry,
+  categoryHasServings,
   categoryIcon,
   customIcon,
   DEFAULT_CATEGORY,
@@ -42,6 +43,7 @@ import { isoToFr, todayIso } from '@/lib/dates';
 import { giveFeedback } from '@/lib/feedback';
 import { type FreezerFields, locationChange, type SavedFreezer } from '@/lib/freezer';
 import { buildItemInput } from '@/lib/stock-form';
+import { plural } from '@/lib/text';
 import { formatNumber, type MeasureUnit, parseCount } from '@/lib/units';
 import { useKeyboardHeight } from '@/lib/use-keyboard-height';
 import {
@@ -54,6 +56,7 @@ import {
   type IconName,
   ListRow,
   showError,
+  StepperField,
   TextField,
 } from '@/ui/components';
 import { colors, spacing } from '@/ui/theme';
@@ -86,9 +89,13 @@ export default function ItemScreen() {
     thawedUntil: null,
   });
   const changeFreezer = (patch: Partial<FreezerFields>) => setFreezer((f) => ({ ...f, ...patch }));
+  /** Servings of one item (a 1 kg chicken → 4), '' = not given */
+  const [servingsText, setServingsText] = useState('');
   const [notes, setNotes] = useState('');
   /** Expiry and freezing as of the last save (not just changed in this form); null = new item */
-  const [saved, setSaved] = useState<(NonNullable<SavedFreezer> & { hasExpiry: boolean }) | null>(null);
+  const [saved, setSaved] = useState<
+    (NonNullable<SavedFreezer> & { hasExpiry: boolean; servings: number | null }) | null
+  >(null);
   const [furnitureId, setFurnitureId] = useState<number | null>(initialFurnitureId);
 
   const [history, setHistory] = useState<KnownProduct[]>([]);
@@ -135,7 +142,8 @@ export default function ItemScreen() {
     setMinText(item.min_quantity !== null ? formatNumber(item.min_quantity) : '');
     const fields = { frozenAt: item.frozen_at, expiresText: isoToFr(item.expires_at) };
     setFreezer({ ...fields, thawedUntil: null });
-    setSaved({ ...fields, hasExpiry: !!item.expires_at });
+    setSaved({ ...fields, hasExpiry: !!item.expires_at, servings: item.servings });
+    setServingsText(item.servings !== null ? formatNumber(item.servings) : '');
     setNotes(item.notes ?? '');
     scanner.setBarcode(item.barcode);
     setFurnitureId(item.furniture_id);
@@ -163,6 +171,7 @@ export default function ItemScreen() {
   // drugs…). Still shown when the saved item has a value, so it is never silently lost.
   const showExpiry = !toBuy && (categoryHasExpiry(category) || !!saved?.hasExpiry);
   const showFrozen = !toBuy && (categoryCanFreeze(category) || !!saved?.frozenAt);
+  const showServings = !toBuy && (categoryHasServings(category) || saved?.servings != null);
 
   const moveTo = (id: number) => {
     setFurnitureId(id);
@@ -208,12 +217,14 @@ export default function ItemScreen() {
       minText,
       expiresText: freezer.expiresText,
       frozenAt: freezer.frozenAt,
+      servingsText,
       notes,
       barcode: scanner.barcode,
       furnitureId,
       toBuy,
       showExpiry,
       showFrozen,
+      showServings,
     });
     if ('error' in result) {
       showError(...result.error);
@@ -319,6 +330,22 @@ export default function ItemScreen() {
 
         <StockSection fields={stock} toBuy={toBuy} />
 
+        {/* Food only: how many servings one item makes */}
+        {showServings && (
+          <StepperField
+            label="Nombre de portions (optionnel)"
+            value={servingsText}
+            onChangeText={setServingsText}
+            onStep={(d) => setServingsText((t) => stepServings(t, d))}
+            placeholder="Ex : 4"
+            keyboardType="number-pad"
+            accessibilityLabel="Nombre de portions"
+            decreaseLabel="Portions : moins"
+            increaseLabel="Portions : plus"
+            hint={servingsHint(servingsText, stock.quantity)}
+          />
+        )}
+
         {/* Location */}
         <View style={{ gap: spacing.sm }}>
           <FieldLabel>Emplacement</FieldLabel>
@@ -406,4 +433,21 @@ function minQuantityHint(minText: string): string {
     return 'Quand il en reste ce nombre ou moins, l’objet apparaît dans l’onglet Courses. Laisse vide pour ne pas être alerté.';
   }
   return `Tu seras alerté quand il en restera ${formatNumber(min)} ou moins.`;
+}
+
+/** − / + of the servings: 1 is the lowest, below it the field is emptied (not given). */
+function stepServings(text: string, delta: -1 | 1): string {
+  const next = (parseCount(text) ?? 0) + delta;
+  return next >= 1 ? String(next) : '';
+}
+
+/** "Un exemplaire fait 4 portions : 8 en tout." */
+function servingsHint(servingsText: string, quantity: number | null): string {
+  const servings = servingsText.trim() ? parseCount(servingsText) : null;
+  if (!servings) {
+    return 'Une portion = un repas pour une personne. Laisse vide si ça ne compte pas.';
+  }
+  const one = `Un exemplaire fait ${plural(servings, 'portion')}`;
+  if (quantity === null || quantity < 2) return `${one}.`;
+  return `${one} : ${quantity * servings} en tout.`;
 }

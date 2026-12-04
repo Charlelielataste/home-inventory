@@ -9,6 +9,7 @@ import { isLowStock, itemBadges } from '@/lib/badges';
 import { categoryIcon, itemIcon } from '@/lib/catalog';
 import { daysUntil, expiryWarningDays, isoToFr, monthsSince, shortExpiry } from '@/lib/dates';
 import { giveFeedback, withFeedback } from '@/lib/feedback';
+import { plural } from '@/lib/text';
 import { describeStock, formatMeasure, formatPieces, formatSize, formatStock, totalOf, unitDef } from '@/lib/units';
 import { BadgeRow, Button, Chip, IconTile, SelectionMark, Stepper } from '@/ui/components';
 import { FoldChevron, useFold } from '@/ui/fold';
@@ -100,6 +101,13 @@ export function ItemCard({ item: listed, location, onChanged, onLongPress, selec
   const total = totalOf(item);
   const unit = total !== null && item.size_unit ? unitDef(item.size_unit) : null;
   const badges = itemBadges(item);
+  const subtitle = [
+    // Several cards of this product (one per date): which one this is
+    (item.product_cards ?? 1) > 1 ? (item.expires_at ? `Péremption : ${isoToFr(item.expires_at)}` : 'Sans date') : null,
+    item.servings ? `${plural(item.servings, 'portion')}${item.quantity > 1 ? ' chacun' : ''}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <Animated.View style={[styles.card, selected && styles.cardSelected, fold.containerStyle]}>
@@ -122,10 +130,10 @@ export function ItemCard({ item: listed, location, onChanged, onLongPress, selec
             <Text style={font.bodyStrong} numberOfLines={2}>
               {item.name}
             </Text>
-            {/* Several cards of this product (one per date): which one this is */}
-            {(item.product_cards ?? 1) > 1 && (
+            {/* Which card of the product (one per date) and servings, only when there is something to say */}
+            {!!subtitle && (
               <Text style={[font.small, { color: colors.textMuted }]} numberOfLines={1}>
-                {item.expires_at ? `Péremption : ${isoToFr(item.expires_at)}` : 'Sans date'}
+                {subtitle}
               </Text>
             )}
           </View>
@@ -237,6 +245,10 @@ function details(item: Item, location?: string): DetailLine[] {
   if (location) push('Rangé dans', location);
   const size = formatSize(item);
   if (size) push('Contenance', `${size} chacun`);
+  if (item.servings) {
+    const each = plural(item.servings, 'portion');
+    push('Portions', item.quantity > 1 ? `${each} chacun · ${item.quantity * item.servings} en tout` : each);
+  }
   if (item.quantity === 0) push('Stock', 'Épuisé');
   if (item.min_quantity !== null) {
     push('Stock minimum', `${formatPieces(item.min_quantity)}${isLowStock(item) ? ' · à racheter' : ''}`);

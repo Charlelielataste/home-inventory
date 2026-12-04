@@ -51,11 +51,11 @@ export const SUBCATEGORIES: Record<string, string[]> = {
  * Item form fields that only make sense for some categories.
  * No category, or a category missing here = both fields shown (unknown use).
  */
-const CATEGORY_FIELDS: Record<string, { expiry: boolean; frozen: boolean }> = {
-  Alimentaire: { expiry: true, frozen: true },
+const CATEGORY_FIELDS: Record<string, { expiry: boolean; frozen: boolean; servings?: boolean }> = {
+  Alimentaire: { expiry: true, frozen: true, servings: true },
   Boissons: { expiry: true, frozen: false },
   // Bought already frozen: « Congelé » is for food the user froze themselves
-  Surgelés: { expiry: true, frozen: false },
+  Surgelés: { expiry: true, frozen: false, servings: true },
   Hygiène: { expiry: true, frozen: false },
   Pharmacie: { expiry: true, frozen: false },
   Entretien: { expiry: false, frozen: false },
@@ -75,6 +75,11 @@ export function categoryHasExpiry(category: string | null): boolean {
 /** Whether the « Congelé » checkbox makes sense for this category. */
 export function categoryCanFreeze(category: string | null): boolean {
   return category ? (CATEGORY_FIELDS[category]?.frozen ?? true) : true;
+}
+
+/** Whether « Portions » (servings of one item) makes sense: food only, never « Autre ». */
+export function categoryHasServings(category: string | null): boolean {
+  return category ? (CATEGORY_FIELDS[category]?.servings ?? false) : false;
 }
 
 /** Freezer-like furniture ("Congélateur", "Congel cave"…): putting an item there marks it as frozen. */

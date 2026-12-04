@@ -195,6 +195,10 @@ const MIGRATIONS: Record<number, string> = {
     ${SPLIT_BATCHES}
     DROP TABLE item_batches;
   `,
+  // v11: optional number of servings of ONE item (a 1 kg chicken → 4 people), food only.
+  11: `
+    ALTER TABLE items ADD COLUMN servings INTEGER;
+  `,
 };
 
 /** First version shipped to testers: older databases come from development builds. */

@@ -160,86 +160,90 @@ export default function SettingsScreen() {
     );
 
   return (
-    <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl * 2 }}>
-      <SectionTitle first>Accueil</SectionTitle>
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-        <Hint>Le nom affiché en haut de l’accueil.</Hint>
-        <Button title={homeTitle(homeName)} variant="secondary" onPress={() => setNameOpen(true)} />
-      </View>
-      <HomeNameModal visible={nameOpen} onClose={() => setNameOpen(false)} />
+    <>
+      <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl * 2 }}>
+        <SectionTitle first>Accueil</SectionTitle>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <Hint>Le nom affiché en haut de l’accueil.</Hint>
+          <Button title={homeTitle(homeName)} variant="secondary" onPress={() => setNameOpen(true)} />
+        </View>
 
-      <SectionTitle>Inventaire</SectionTitle>
-      <View style={{ flexDirection: 'row', paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-        <Stat icon="home" value={stats?.rooms} label="pièces" />
-        <Stat icon="file-box" value={stats?.furniture} label="rangements" />
-        <Stat icon="box" value={stats?.items} label="objets" />
-      </View>
+        <SectionTitle>Inventaire</SectionTitle>
+        <View style={{ flexDirection: 'row', paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <Stat icon="home" value={stats?.rooms} label="pièces" />
+          <Stat icon="file-box" value={stats?.furniture} label="rangements" />
+          <Stat icon="box" value={stats?.items} label="objets" />
+        </View>
 
-      <SectionTitle>Sons et vibrations</SectionTitle>
-      <View style={{ ...card, marginHorizontal: spacing.lg, paddingHorizontal: spacing.md }}>
-        <SwitchRow
-          label="Sons"
-          detail="Coupés quand le téléphone est en silencieux"
-          value={feedbackPrefs.sounds}
-          onChange={(v) => toggleFeedback('sounds', v)}
-        />
-        <View style={{ height: 1, backgroundColor: colors.line }} />
-        <SwitchRow
-          label="Vibrations"
-          detail="Petit retour au toucher des boutons"
-          value={feedbackPrefs.haptics}
-          onChange={(v) => toggleFeedback('haptics', v)}
-        />
-      </View>
-
-      <SectionTitle>Rappels</SectionTitle>
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-        <Hint>
-          {`Une notification à ${REMINDER_HOUR} h ${describeExpiryDelay(reminderPrefs.expiryDays)} de chaque date de péremption, et quand un produit est au congélateur depuis ${reminderPrefs.freezerMonths} mois (délais réglables dans l’onglet Péremption).`}
-          {permission?.granted ? ' Activés sur ce téléphone.' : ''}
-        </Hint>
-        {permission && !permission.granted && permission.canAskAgain && (
-          <Button title="Activer les rappels" icon="bell" onPress={onEnableReminders} />
-        )}
-        {permission && (permission.granted || !permission.canAskAgain) && (
-          <Button
-            title={permission.granted ? 'Gérer les notifications' : 'Autoriser dans les réglages'}
-            icon="bell"
-            variant="secondary"
-            onPress={() => Linking.openSettings()}
+        <SectionTitle>Sons et vibrations</SectionTitle>
+        <View style={{ ...card, marginHorizontal: spacing.lg, paddingHorizontal: spacing.md }}>
+          <SwitchRow
+            label="Sons"
+            detail="Coupés quand le téléphone est en silencieux"
+            value={feedbackPrefs.sounds}
+            onChange={(v) => toggleFeedback('sounds', v)}
           />
-        )}
-      </View>
+          <View style={{ height: 1, backgroundColor: colors.line }} />
+          <SwitchRow
+            label="Vibrations"
+            detail="Petit retour au toucher des boutons"
+            value={feedbackPrefs.haptics}
+            onChange={(v) => toggleFeedback('haptics', v)}
+          />
+        </View>
 
-      <SectionTitle>Sauvegarde</SectionTitle>
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-        <Hint>
-          Tes données sont enregistrées uniquement sur ce téléphone. Exporte régulièrement une sauvegarde (Drive, mail…)
-          pour ne rien perdre en cas de changement d’appareil.
-        </Hint>
-        <Button title="Exporter une sauvegarde" icon="download" onPress={onExport} />
-        <Button title="Importer une sauvegarde" icon="upload" variant="secondary" onPress={onImport} />
-      </View>
+        <SectionTitle>Rappels</SectionTitle>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <Hint>
+            {`Une notification à ${REMINDER_HOUR} h ${describeExpiryDelay(reminderPrefs.expiryDays)} de chaque date de péremption, et quand un produit est au congélateur depuis ${reminderPrefs.freezerMonths} mois (délais réglables dans l’onglet Péremption).`}
+            {permission?.granted ? ' Activés sur ce téléphone.' : ''}
+          </Hint>
+          {permission && !permission.granted && permission.canAskAgain && (
+            <Button title="Activer les rappels" icon="bell" onPress={onEnableReminders} />
+          )}
+          {permission && (permission.granted || !permission.canAskAgain) && (
+            <Button
+              title={permission.granted ? 'Gérer les notifications' : 'Autoriser dans les réglages'}
+              icon="bell"
+              variant="secondary"
+              onPress={() => Linking.openSettings()}
+            />
+          )}
+        </View>
 
-      <SectionTitle>Données</SectionTitle>
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-        <Button
-          title={`Vider l'historique de saisie (${stats?.known ?? 0})`}
-          icon="eraser"
-          variant="secondary"
-          onPress={onForget}
-        />
-        <Button title="Tout effacer" icon="trash" variant="secondary" onPress={onWipe} />
-        {__DEV__ && (
-          <Button title="Ajouter des données de démo (dev)" variant="secondary" feedback={false} onPress={onSeed} />
-        )}
-      </View>
+        <SectionTitle>Sauvegarde</SectionTitle>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <Hint>
+            Tes données sont enregistrées uniquement sur ce téléphone. Exporte régulièrement une sauvegarde (Drive,
+            mail…) pour ne rien perdre en cas de changement d’appareil.
+          </Hint>
+          <Button title="Exporter une sauvegarde" icon="download" onPress={onExport} />
+          <Button title="Importer une sauvegarde" icon="upload" variant="secondary" onPress={onImport} />
+        </View>
 
-      <SectionTitle>À propos</SectionTitle>
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-        <Button title="Confidentialité" icon="shield" variant="secondary" onPress={() => router.push('/privacy')} />
-      </View>
-    </ScrollView>
+        <SectionTitle>Données</SectionTitle>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <Button
+            title={`Vider l'historique de saisie (${stats?.known ?? 0})`}
+            icon="eraser"
+            variant="secondary"
+            onPress={onForget}
+          />
+          <Button title="Tout effacer" icon="trash" variant="secondary" onPress={onWipe} />
+          {__DEV__ && (
+            <Button title="Ajouter des données de démo (dev)" variant="secondary" feedback={false} onPress={onSeed} />
+          )}
+        </View>
+
+        <SectionTitle>À propos</SectionTitle>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <Button title="Confidentialité" icon="shield" variant="secondary" onPress={() => router.push('/privacy')} />
+        </View>
+      </ScrollView>
+      {/* Outside the ScrollView: touches follow the React tree, so with the keyboard open the
+          ScrollView would take the first tap (closing the keyboard) instead of « Enregistrer » */}
+      <HomeNameModal visible={nameOpen} onClose={() => setNameOpen(false)} />
+    </>
   );
 }
 
